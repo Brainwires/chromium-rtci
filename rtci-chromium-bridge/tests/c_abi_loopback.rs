@@ -196,8 +196,11 @@ fn last_error_string() -> String {
         .into_owned()
 }
 
+static TEST_SERIAL: Mutex<()> = Mutex::new(());
+
 #[test]
 fn c_abi_end_to_end_dtls13_datachannel_and_stats_loopback() {
+    let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     // 1. Version & engine metadata checks.
     let ver = unsafe { CStr::from_ptr(rtci_cr_version()) }
         .to_str()
@@ -469,4 +472,335 @@ fn c_abi_end_to_end_dtls13_datachannel_and_stats_loopback() {
     assert_eq!(post_val["counters"]["factoriesActive"], 0);
     assert!(post_val["counters"]["dataChannelBytesSent"].as_u64().unwrap_or(0) >= 4096);
     assert!(post_val["counters"]["dataChannelBytesReceived"].as_u64().unwrap_or(0) >= 4096);
+}
+
+#[test]
+fn c_abi_socket_broker_and_video_rtp_stats_loopback() {
+    let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    use rtci_chromium_bridge::{
+        RtciCrInterfaceCallback, RtciCrSocketOps, RtciCrUdpRecvCallback, rtci_cr_pc_create_ex,
+        rtci_cr_pc_transceiver_ssrc, rtci_cr_pc_update_decoder_stats,
+        rtci_cr_pc_update_encoder_stats, rtci_cr_pc_write_rtp,
+    };
+    use std::collections::HashMap;
+    use std::net::SocketAddr;
+    use std::sync::Mutex;
+
+    // In-memory mock P2PSocketManager switch (zero OS sockets).
+    struct MockSocket {
+        addr: SocketAddr,
+        on_recv: RtciCrUdpRecvCallback,
+        rust_ctx: usize,
+    }
+    struct MockBroker {
+        next_id: i64,
+        next_port: u16,
+        sockets: HashMap<i64, MockSocket>,
+        by_addr: HashMap<SocketAddr, i64>,
+    }
+
+    unsafe extern "C" fn mock_udp_bind(
+        broker_ud: *mut c_void,
+        local_ip: *const c_char,
+        local_port: u16,
+        on_recv: RtciCrUdpRecvCallback,
+        rust_socket_ctx: *mut c_void,
+        out_bound_ip: *mut c_char,
+        out_bound_ip_cap: usize,
+        out_bound_port: *mut u16,
+    ) -> i64 {
+        let mu = unsafe { &*(broker_ud as *const Mutex<MockBroker>) };
+        let ip_str = unsafe { CStr::from_ptr(local_ip) }.to_str().unwrap_or("127.0.0.1");
+        let ip: std::net::IpAddr = ip_str.parse().unwrap_or(std::net::Ipv4Addr::LOCALHOST.into());
+        let mut g = mu.lock().unwrap();
+        let id = g.next_id;
+        g.next_id += 1;
+        let port = if local_port == 0 {
+            let p = g.next_port;
+            g.next_port += 1;
+            p
+        } else {
+            local_port
+        };
+        let addr = SocketAddr::new(ip, port);
+        g.sockets.insert(
+            id,
+            MockSocket {
+                addr,
+                on_recv,
+                rust_ctx: rust_socket_ctx as usize,
+            },
+        );
+        g.by_addr.insert(addr, id);
+        let ip_bytes = addr.ip().to_string();
+        let copy_len = ip_bytes.len().min(out_bound_ip_cap.saturating_sub(1));
+        unsafe {
+            ptr::copy_nonoverlapping(ip_bytes.as_ptr().cast::<c_char>(), out_bound_ip, copy_len);
+            *out_bound_ip.add(copy_len) = 0;
+            *out_bound_port = port;
+        }
+        id
+    }
+
+    unsafe extern "C" fn mock_udp_send_to(
+        broker_ud: *mut c_void,
+        socket_id: i64,
+        dst_ip: *const c_char,
+        dst_port: u16,
+        data: *const u8,
+        len: usize,
+        _traffic_class: u8,
+    ) -> i32 {
+        let mu = unsafe { &*(broker_ud as *const Mutex<MockBroker>) };
+        let dst_ip_str = unsafe { CStr::from_ptr(dst_ip) }.to_str().unwrap_or("127.0.0.1");
+        let Ok(ip) = dst_ip_str.parse::<std::net::IpAddr>() else {
+            return -1;
+        };
+        let dst_addr = SocketAddr::new(ip, dst_port);
+        let payload = unsafe { std::slice::from_raw_parts(data, len) }.to_vec();
+        let delivery = {
+            let g = mu.lock().unwrap();
+            let Some(src_sock) = g.sockets.get(&socket_id) else {
+                return -1;
+            };
+            let src_addr = src_sock.addr;
+            g.by_addr.get(&dst_addr).and_then(|dst_id| {
+                g.sockets
+                    .get(dst_id)
+                    .map(|dst| (src_addr, dst.on_recv, dst.rust_ctx))
+            })
+        };
+        if let Some((src_addr, on_recv, rust_ctx)) = delivery {
+            let c_src = CString::new(src_addr.ip().to_string()).unwrap();
+            unsafe {
+                on_recv(
+                    rust_ctx as *mut c_void,
+                    c_src.as_ptr(),
+                    src_addr.port(),
+                    payload.as_ptr(),
+                    payload.len(),
+                    -1,
+                );
+            }
+        }
+        len as i32
+    }
+
+    unsafe extern "C" fn mock_udp_close(broker_ud: *mut c_void, socket_id: i64) {
+        let mu = unsafe { &*(broker_ud as *const Mutex<MockBroker>) };
+        let mut g = mu.lock().unwrap();
+        if let Some(s) = g.sockets.remove(&socket_id) {
+            g.by_addr.remove(&s.addr);
+        }
+    }
+
+    unsafe extern "C" fn mock_get_interfaces(
+        _broker_ud: *mut c_void,
+        on_iface: RtciCrInterfaceCallback,
+        rust_ctx: *mut c_void,
+    ) -> i32 {
+        let name = CString::new("lo0").unwrap();
+        let ip = CString::new("127.0.0.1").unwrap();
+        unsafe { on_iface(rust_ctx, name.as_ptr(), ip.as_ptr(), 8) };
+        1
+    }
+
+    let broker = Box::new(Mutex::new(MockBroker {
+        next_id: 1,
+        next_port: 41000,
+        sockets: HashMap::new(),
+        by_addr: HashMap::new(),
+    }));
+    let broker_ptr = (&*broker as *const Mutex<MockBroker>) as *mut c_void;
+
+    let socket_ops = RtciCrSocketOps {
+        udp_bind: Some(mock_udp_bind),
+        udp_send_to: Some(mock_udp_send_to),
+        udp_close: Some(mock_udp_close),
+        get_interfaces: Some(mock_get_interfaces),
+        resolve_host: None,
+    };
+
+    static RTP_RECV_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static RTP_RECV_SSRC: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    RTP_RECV_COUNT.store(0, std::sync::atomic::Ordering::SeqCst);
+    RTP_RECV_SSRC.store(0, std::sync::atomic::Ordering::SeqCst);
+
+    unsafe extern "C" fn on_rtp_pkt(
+        _ud: *mut c_void,
+        ssrc: u32,
+        _bytes: *const u8,
+        len: usize,
+    ) {
+        if len >= 12 {
+            RTP_RECV_SSRC.store(ssrc, std::sync::atomic::Ordering::SeqCst);
+            RTP_RECV_COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    let factory = rtci_cr_factory_create();
+    assert!(!factory.is_null());
+
+    let offerer_state = PeerShared::new();
+    let answerer_state = PeerShared::new();
+    let callbacks = RtciCrCallbacks {
+        on_ice_candidate: Some(on_ice_candidate),
+        on_connection_state: Some(on_connection_state),
+        on_rtp_packet: Some(on_rtp_pkt),
+        ..Default::default()
+    };
+
+    let config = CString::new(r#"{"profile":"chrome"}"#).unwrap();
+    let offerer = unsafe {
+        rtci_cr_pc_create_ex(
+            factory,
+            config.as_ptr(),
+            &callbacks,
+            Arc::as_ptr(&offerer_state) as *mut c_void,
+            &socket_ops,
+            broker_ptr,
+        )
+    };
+    let answerer = unsafe {
+        rtci_cr_pc_create_ex(
+            factory,
+            config.as_ptr(),
+            &callbacks,
+            Arc::as_ptr(&answerer_state) as *mut c_void,
+            &socket_ops,
+            broker_ptr,
+        )
+    };
+    assert!(!offerer.is_null() && !answerer.is_null());
+
+    let tx_id = unsafe {
+        rtci_cr_pc_add_transceiver(
+            offerer,
+            RtciCrMediaKind::Video,
+            RtciCrTransceiverDirection::SendRecv,
+        )
+    };
+    assert!(tx_id >= 0);
+    let tx_u32 = tx_id as u32;
+    let ssrc = unsafe { rtci_cr_pc_transceiver_ssrc(offerer, tx_u32) };
+    assert_ne!(ssrc, 0, "expected non-zero assigned video SSRC");
+
+    // Offer / answer exchange.
+    let (mut offer_ptr, mut offer_len) = (ptr::null_mut(), 0usize);
+    assert_eq!(
+        unsafe { rtci_cr_pc_create_offer(offerer, false, &mut offer_ptr, &mut offer_len) },
+        RtciCrStatus::Ok
+    );
+    assert_eq!(
+        unsafe { rtci_cr_pc_set_local_description(offerer, RtciCrSdpType::Offer, offer_ptr) },
+        RtciCrStatus::Ok
+    );
+    assert_eq!(
+        unsafe { rtci_cr_pc_set_remote_description(answerer, RtciCrSdpType::Offer, offer_ptr) },
+        RtciCrStatus::Ok
+    );
+    unsafe { rtci_cr_string_free(offer_ptr, offer_len) };
+
+    let (mut answer_ptr, mut answer_len) = (ptr::null_mut(), 0usize);
+    assert_eq!(
+        unsafe { rtci_cr_pc_create_answer(answerer, &mut answer_ptr, &mut answer_len) },
+        RtciCrStatus::Ok
+    );
+    assert_eq!(
+        unsafe { rtci_cr_pc_set_local_description(answerer, RtciCrSdpType::Answer, answer_ptr) },
+        RtciCrStatus::Ok
+    );
+    assert_eq!(
+        unsafe { rtci_cr_pc_set_remote_description(offerer, RtciCrSdpType::Answer, answer_ptr) },
+        RtciCrStatus::Ok
+    );
+    unsafe { rtci_cr_string_free(answer_ptr, answer_len) };
+
+    // Pump ICE until connected over our mock P2PSocketManager (zero OS sockets!).
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        drain_and_forward_candidates(&offerer_state, answerer);
+        drain_and_forward_candidates(&answerer_state, offerer);
+        let o_ok = offerer_state.mu.lock().unwrap().connection_state
+            == Some(RtciCrConnectionState::Connected);
+        let a_ok = answerer_state.mu.lock().unwrap().connection_state
+            == Some(RtciCrConnectionState::Connected);
+        if o_ok && a_ok {
+            break;
+        }
+        assert!(Instant::now() < deadline, "mock P2PSocketManager ICE+DTLS timed out");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    // Send 5 VP8 RTP packets (PT=96, SSRC=0 -> auto-filled by bridge!).
+    for seq in 1u16..=5u16 {
+        let ts: u32 = u32::from(seq) * 3000;
+        let mut pkt = [0u8; 32];
+        pkt[0] = 0x80; // V=2
+        pkt[1] = 0x80 | 96; // Marker=1, PT=96 (VP8)
+        pkt[2..4].copy_from_slice(&seq.to_be_bytes());
+        pkt[4..8].copy_from_slice(&ts.to_be_bytes());
+        pkt[8..12].copy_from_slice(&0u32.to_be_bytes()); // auto-filled!
+        pkt[12] = 0x10; // VP8 S=1 start of partition
+        assert_eq!(
+            unsafe { rtci_cr_pc_write_rtp(offerer, tx_u32, pkt.as_ptr(), pkt.len()) },
+            RtciCrStatus::Ok,
+            "write_rtp failed: {}",
+            last_error_string()
+        );
+    }
+
+    // Wait for decrypted RTP packets to arrive on answerer.
+    let rtp_deadline = Instant::now() + Duration::from_secs(5);
+    while RTP_RECV_COUNT.load(std::sync::atomic::Ordering::SeqCst) < 5 {
+        assert!(
+            Instant::now() < rtp_deadline,
+            "expected 5 inbound RTP packets, got {}",
+            RTP_RECV_COUNT.load(std::sync::atomic::Ordering::SeqCst)
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let rx_ssrc = RTP_RECV_SSRC.load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(rx_ssrc, ssrc);
+
+    // Feed encoder/decoder stats and verify W3C getStats() exposes them!
+    assert_eq!(
+        unsafe { rtci_cr_pc_update_encoder_stats(offerer, ssrc, 5, 1, 320, 180, 30.0, 0.015) },
+        RtciCrStatus::Ok
+    );
+    assert_eq!(
+        unsafe { rtci_cr_pc_update_decoder_stats(answerer, rx_ssrc, 5, 5, 1, 320, 180, 30.0, 0.01) },
+        RtciCrStatus::Ok
+    );
+
+    let (mut sp1, mut sl1) = (ptr::null_mut(), 0usize);
+    assert_eq!(unsafe { rtci_cr_pc_get_stats_json(offerer, &mut sp1, &mut sl1) }, RtciCrStatus::Ok);
+    let s1_str = unsafe { CStr::from_ptr(sp1) }.to_str().unwrap().to_string();
+    unsafe { rtci_cr_string_free(sp1, sl1) };
+    let s1_map: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&s1_str).unwrap();
+    let outbound = s1_map
+        .values()
+        .find(|v| v.get("type").and_then(|t| t.as_str()) == Some("outbound-rtp"))
+        .expect("outbound-rtp stats present");
+    assert_eq!(outbound.get("framesEncoded").and_then(|v| v.as_u64()), Some(5));
+
+    let (mut sp2, mut sl2) = (ptr::null_mut(), 0usize);
+    assert_eq!(unsafe { rtci_cr_pc_get_stats_json(answerer, &mut sp2, &mut sl2) }, RtciCrStatus::Ok);
+    let s2_str = unsafe { CStr::from_ptr(sp2) }.to_str().unwrap().to_string();
+    unsafe { rtci_cr_string_free(sp2, sl2) };
+    let s2_map: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&s2_str).unwrap();
+    let inbound = s2_map
+        .values()
+        .find(|v| v.get("type").and_then(|t| t.as_str()) == Some("inbound-rtp"))
+        .expect("inbound-rtp stats present");
+    assert_eq!(inbound.get("framesDecoded").and_then(|v| v.as_u64()), Some(5));
+
+    unsafe {
+        rtci_cr_pc_close(offerer);
+        rtci_cr_pc_close(answerer);
+        rtci_cr_pc_destroy(offerer);
+        rtci_cr_pc_destroy(answerer);
+        rtci_cr_factory_destroy(factory);
+    }
+    drop(broker);
 }

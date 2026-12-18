@@ -1,25 +1,26 @@
 # Head-to-Head Benchmark: `chromium-rtci` vs Stock Chromium
 
-- **Generated**: 2026-12-18T16:56:36.573Z
+- **Generated**: 2026-12-18T17:38:32.374Z
 - **Host**: darwin / aarch64
 - **Browser Mode**: headed
 - **Stock**: Stock Chromium 162 (libwebrtc) (`/Volumes/Workbench/chromium/builds/ContentShell-Stock.app/Contents/MacOS/Content Shell`)
-- **RTCI**: chromium-rtci 162 (native rtci) (`/Volumes/Workbench/chromium/builds/ContentShell-Rtci.app/Contents/MacOS/Content Shell`)
+- **RTCI**: chromium-rtci 162 (native rtci + P2PSocketManager + VP8) (`/Volumes/Workbench/chromium/builds/ContentShell-Rtci.app/Contents/MacOS/Content Shell`)
 
-> **Architecture Note (Native Zero-IPC Phase 1 Seam):**
+> **Architecture Note (Native Zero-IPC Phase 2 — Sandboxed `P2PSocketManager` + Blink VP8 Video):**
 > Both binaries are built from the exact same Chromium 162 source tree (`is_debug = false`, `dcheck_always_on = false`),
 > differing only by the GN flag `use_rtci_webrtc = false` (stock `libwebrtc`) vs `use_rtci_webrtc = true` (native in-process
 > Rust `librtci_chromium_bridge.a` wired directly into Blink's `PeerConnectionDependencyFactory::CreatePeerConnection`).
-> In this Phase 1 build, `libwebrtc` is still linked alongside `librtci_chromium_bridge.a` (so binary size temporarily
-> includes both stacks until Phase 2 strips `libwebrtc`), and Blink media track encode/decode frames (Suite 5)
-> are not yet wired to `rtci_cr_pc_write_rtp` (Phase 2). Suites 1–4 exercise the real zero-IPC Rust `rtci` engine
-> over full ICE + DTLS 1.3 (`FEFC`) + Post-Quantum `X25519MLKEM768` (`4588`) + SCTP.
+> All 5 suites exercise the real zero-IPC Rust `rtci` engine end-to-end: ICE + DTLS 1.3 (`FEFC`) + Post-Quantum
+> `X25519MLKEM768` (`4588`) + SCTP DataChannels + real Blink VP8 video encode/decode pipelines over SRTP, with all UDP/DNS
+> traffic brokered through Chromium's `network::mojom::P2PSocketManager` Mojo IPC (works with Chromium's renderer sandbox enabled).
+> In this build, `libwebrtc` is still linked alongside `librtci_chromium_bridge.a` (so framework binary size temporarily
+> includes both stacks until `libwebrtc` is stripped from the GN graph).
 
 ## 1. Engine Fingerprint & Binary Size
 
 | Metric | Stock Chromium | chromium-rtci |
 | --- | --- | --- |
-| Framework Binary Size | 299.76 MiB | 321.29 MiB (+7.2% (slower/higher)) |
+| Framework Binary Size | 299.76 MiB | 324.64 MiB (+8.3% (slower/higher)) |
 | Extension / Native Marker | `stock libwebrtc` | `native chromium-rtci (use_rtci_webrtc=true)` |
 | DTLS Version | `FEFC` | `FEFC` |
 | DTLS Cipher | `TLS_AES_128_GCM_SHA256` | `TLS_AES_128_GCM_SHA256` |
@@ -31,41 +32,41 @@
 
 | Metric | Stock Chromium | chromium-rtci | Delta |
 | --- | --- | --- | --- |
-| Min (ms) | 7.6 | 4.7 | -38.2% (faster/better) |
-| p50 (ms) | 10.7 | 5.2 | -51.4% (faster/better) |
-| p95 (ms) | 33.5 | 5.6 | -83.3% (faster/better) |
-| p99 (ms) | 55.8 | 6.4 | -88.5% (faster/better) |
-| Mean (ms) | 16.765 | 5.24 | -68.7% (faster/better) |
+| Min (ms) | 5.8 | 4.9 | -15.5% (faster/better) |
+| p50 (ms) | 7.6 | 5.4 | -28.9% (faster/better) |
+| p95 (ms) | 14.8 | 6.2 | -58.1% (faster/better) |
+| p99 (ms) | 121.3 | 6.4 | -94.7% (faster/better) |
+| Mean (ms) | 14.045 | 5.39 | -61.6% (faster/better) |
 | Failures | 0 | 0 | - |
 
 ## 3. Per-PeerConnection Memory Scaling (Real OS RSS + JS Heap)
 
 | Concurrent PCs | Stock Chromium OS RSS (MiB) | chromium-rtci OS RSS (MiB) | RSS Delta | Stock Create (ms) | RTCI Create (ms) | Stock JS Heap (MiB) | RTCI JS Heap (MiB) |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 0 | 863.64 | 878.41 | +1.7% (slower/higher) | - | - | 0.97 | 1.09 |
-| 1 | 859.52 | 878.56 | +2.2% (slower/higher) | 2 | 1 | 0.97 | 1.09 |
-| 10 | 860.91 | 875.72 | +1.7% (slower/higher) | 12.4 | 10 | 0.99 | 1.11 |
-| 25 | 863.19 | 877.88 | +1.7% (slower/higher) | 15.2 | 12.6 | 1.01 | 1.13 |
-| 50 | 867.06 | 881.55 | +1.7% (slower/higher) | 29.6 | 17.8 | 1.03 | 1.15 |
+| 0 | 877.8 | 926.42 | +5.5% (slower/higher) | - | - | 0.97 | 1.33 |
+| 1 | 873.67 | 926.92 | +6.1% (slower/higher) | 2.7 | 1 | 0.97 | 1.33 |
+| 10 | 875.06 | 929.27 | +6.2% (slower/higher) | 12.7 | 12.2 | 0.99 | 1.35 |
+| 25 | 876.98 | 939.7 | +7.2% (slower/higher) | 18.6 | 16.7 | 1.01 | 1.37 |
+| 50 | 881.23 | 957.53 | +8.7% (slower/higher) | 28.5 | 26.5 | 1.03 | 1.39 |
 
-- **Net OS RSS Growth (0 → 50 PCs)**: Stock = **+3.42 MiB** (0.068 MiB/PC); chromium-rtci = **+3.14 MiB** (0.063 MiB/PC).
+- **Net OS RSS Growth (0 → 50 PCs)**: Stock = **+3.43 MiB** (0.069 MiB/PC); chromium-rtci = **+31.11 MiB** (0.622 MiB/PC).
 
 ## 4. DataChannel Throughput (10 MiB) & Tail Latency (500 pings)
 
 | Metric | Stock Chromium | chromium-rtci | Delta |
 | --- | --- | --- | --- |
-| Bulk Throughput (Mbps) | 253.59 | 1018.03 | +301.4% (faster/better) |
-| Bulk Elapsed (ms) | 330.8 | 82.4 | -75.1% (faster/better) |
-| Ping-Pong Mean (ms) | 0.141 | 0.087 | -38.3% (faster/better) |
-| Ping-Pong p50 (ms) | 0.1 | 0.1 | 0.0% (parity) |
-| Ping-Pong p95 (ms) | 0.2 | 0.2 | 0.0% (parity) |
-| Ping-Pong p99 (ms) | 0.2 | 0.2 | 0.0% (parity) |
-| Ping-Pong Max (ms) | 1.4 | 0.2 | -85.7% (faster/better) |
+| Bulk Throughput (Mbps) | 269.56 | 468.38 | +73.8% (faster/better) |
+| Bulk Elapsed (ms) | 311.2 | 179.1 | -42.4% (faster/better) |
+| Ping-Pong Mean (ms) | 0.139 | 0.177 | +27.3% (slower/higher) |
+| Ping-Pong p50 (ms) | 0.1 | 0.2 | +100.0% (slower/higher) |
+| Ping-Pong p95 (ms) | 0.2 | 0.3 | +50.0% (slower/higher) |
+| Ping-Pong p99 (ms) | 0.2 | 0.3 | +50.0% (slower/higher) |
+| Ping-Pong Max (ms) | 1.6 | 0.5 | -68.8% (faster/better) |
 
 ## 5. Multi-Stream Video Pipeline
 
 | Streams | Stock Chromium Encode FPS | chromium-rtci Encode FPS | Stock Chromium Decode FPS | chromium-rtci Decode FPS | Stock Jitter (ms) | RTCI Jitter (ms) | Stock Lost | RTCI Lost |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1 | 26 | 0 | 26 | 0 | 0 | 0 | 0 | 0 |
-| 4 | 30 | 0 | 30 | 0 | 0.5 | 0 | 0 | 0 |
-| 8 | 29.75 | 0 | 29.38 | 0 | 0.375 | 0 | 0 | 0 |
+| 1 | 20 | 27 | 21 | 27 | 1 | 0.389 | 0 | 0 |
+| 4 | 29.75 | 28.75 | 29.5 | 28.75 | 0.25 | 0.414 | 0 | 0 |
+| 8 | 29.88 | 29.38 | 29.5 | 29.38 | 0.375 | 0.217 | 0 | 0 |

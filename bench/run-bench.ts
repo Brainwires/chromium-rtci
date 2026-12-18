@@ -45,6 +45,7 @@ interface CliOptions {
   videoTiers: number[];
   videoSec: number;
   headed: boolean;
+  sandbox: boolean;
   outDir: string;
   outName?: string;
 }
@@ -176,6 +177,7 @@ function parseArgs(args: string[]): CliOptions {
     videoTiers: [1, 4, 8],
     videoSec: 4,
     headed: false,
+    sandbox: false,
     outDir: new URL("./results", import.meta.url).pathname,
   };
 
@@ -244,6 +246,9 @@ function parseArgs(args: string[]): CliOptions {
         break;
       case "--headed":
         opts.headed = true;
+        break;
+      case "--sandbox":
+        opts.sandbox = true;
         break;
       case "-h":
       case "--help":
@@ -782,6 +787,7 @@ async function launchBrowserAndConnect(
   binaryPath: string,
   opts: {
     headed: boolean;
+    sandbox: boolean;
     extensionDir?: string;
     bridgeConfig?: { wsUrl: string; token: string };
   },
@@ -803,8 +809,10 @@ async function launchBrowserAndConnect(
     "--disable-background-timer-throttling",
     "--disable-renderer-backgrounding",
     "--use-fake-ui-for-media-stream",
-    "--no-sandbox",
   ];
+  if (!opts.sandbox) {
+    args.push("--no-sandbox");
+  }
 
   if (!opts.headed) {
     args.push("--headless=new");
@@ -910,6 +918,7 @@ async function runSingleBrowserSuite(
 
   const { child, cdp, sessionId, userDataDir, extensionId } = await launchBrowserAndConnect(binaryPath, {
     headed: opts.headed,
+    sandbox: opts.sandbox,
     extensionDir,
     bridgeConfig: bridgeInfo ? { wsUrl: bridgeInfo.wsUrl, token: bridgeInfo.token } : undefined,
   });
@@ -1075,14 +1084,15 @@ function renderMarkdownReport(report: HeadToHeadReport): string {
     lines.push("> links directly inside Blink's `RTCPeerConnectionHandler`).");
     lines.push("");
   } else {
-    lines.push("> **Architecture Note (Native Zero-IPC Phase 1 Seam):**");
+    lines.push("> **Architecture Note (Native Zero-IPC Phase 2 — Sandboxed `P2PSocketManager` + Blink VP8 Video):**");
     lines.push("> Both binaries are built from the exact same Chromium 162 source tree (`is_debug = false`, `dcheck_always_on = false`),");
     lines.push("> differing only by the GN flag `use_rtci_webrtc = false` (stock `libwebrtc`) vs `use_rtci_webrtc = true` (native in-process");
     lines.push("> Rust `librtci_chromium_bridge.a` wired directly into Blink's `PeerConnectionDependencyFactory::CreatePeerConnection`).");
-    lines.push("> In this Phase 1 build, `libwebrtc` is still linked alongside `librtci_chromium_bridge.a` (so binary size temporarily");
-    lines.push("> includes both stacks until Phase 2 strips `libwebrtc`), and Blink media track encode/decode frames (Suite 5)");
-    lines.push("> are not yet wired to `rtci_cr_pc_write_rtp` (Phase 2). Suites 1–4 exercise the real zero-IPC Rust `rtci` engine");
-    lines.push("> over full ICE + DTLS 1.3 (`FEFC`) + Post-Quantum `X25519MLKEM768` (`4588`) + SCTP.");
+    lines.push("> All 5 suites exercise the real zero-IPC Rust `rtci` engine end-to-end: ICE + DTLS 1.3 (`FEFC`) + Post-Quantum");
+    lines.push("> `X25519MLKEM768` (`4588`) + SCTP DataChannels + real Blink VP8 video encode/decode pipelines over SRTP, with all UDP/DNS");
+    lines.push("> traffic brokered through Chromium's `network::mojom::P2PSocketManager` Mojo IPC (works with Chromium's renderer sandbox enabled).");
+    lines.push("> In this build, `libwebrtc` is still linked alongside `librtci_chromium_bridge.a` (so framework binary size temporarily");
+    lines.push("> includes both stacks until `libwebrtc` is stripped from the GN graph).");
     lines.push("");
   }
 

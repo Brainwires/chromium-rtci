@@ -8,23 +8,56 @@
 #define THIRD_PARTY_RTCI_RTCI_PEER_CONNECTION_IMPL_H_
 
 #include <memory>
+#include <optional>
 
 #include "third_party/rtci/rtci_buildflags.h"
+#include "third_party/webrtc/api/environment/environment.h"
+#include "third_party/webrtc/api/packet_socket_factory.h"
 #include "third_party/webrtc/api/peer_connection_interface.h"
 #include "third_party/webrtc/api/peer_connection_tracer_interface.h"
 #include "third_party/webrtc/api/rtc_error.h"
 #include "third_party/webrtc/api/scoped_refptr.h"
+#include "third_party/webrtc/api/video_codecs/video_decoder_factory.h"
+#include "third_party/webrtc/api/video_codecs/video_encoder_factory.h"
+#include "third_party/webrtc/rtc_base/network.h"
 #include "third_party/webrtc/rtc_base/thread.h"
 
 #if BUILDFLAG(USE_RTCI_WEBRTC)
 
 namespace rtci_chromium {
 
+struct RtciPeerConnectionDeps {
+  RtciPeerConnectionDeps();
+  RtciPeerConnectionDeps(RtciPeerConnectionDeps&&);
+  RtciPeerConnectionDeps& operator=(RtciPeerConnectionDeps&&);
+  ~RtciPeerConnectionDeps();
+
+  webrtc::Thread* signaling_thread = nullptr;
+  webrtc::Thread* network_thread = nullptr;
+  // Chromium's sandbox-brokered `IpcPacketSocketFactory` (P2PSocketManager).
+  webrtc::PacketSocketFactory* socket_factory = nullptr;
+  // Chromium's sandbox-brokered `IpcNetworkManager` (P2PSocketManager).
+  webrtc::NetworkManager* network_manager = nullptr;
+  std::optional<webrtc::Environment> env;
+  // Chromium's real HW+SW video codec factories (shared across PCs, matching
+  // stock Chromium's PeerConnectionFactory).
+  std::shared_ptr<webrtc::VideoEncoderFactory> video_encoder_factory;
+  std::shared_ptr<webrtc::VideoDecoderFactory> video_decoder_factory;
+  std::unique_ptr<webrtc::PeerConnectionTracerInterface> tracer;
+};
+
 // Creates a `webrtc::PeerConnectionInterface` backed by the native Rust `rtci`
 // engine (DTLS 1.3 + X25519MLKEM768 PQ, aws-lc-rs, sans-I/O core).
 //
-// All `PeerConnectionObserver` and `DataChannelObserver` callbacks are
-// marshaled onto `signaling_thread` via `signaling_thread->PostTask(...)`.
+// When `deps.socket_factory` and `deps.network_thread` are provided, all UDP
+// sockets, interface enumeration, and DNS resolution route through Chromium's
+// sandboxed `network::mojom::P2PSocketManager` Mojo IPC.
+webrtc::RTCErrorOr<webrtc::scoped_refptr<webrtc::PeerConnectionInterface>>
+CreateRtciPeerConnection(
+    const webrtc::PeerConnectionInterface::RTCConfiguration& config,
+    webrtc::PeerConnectionObserver* observer,
+    RtciPeerConnectionDeps deps);
+
 webrtc::RTCErrorOr<webrtc::scoped_refptr<webrtc::PeerConnectionInterface>>
 CreateRtciPeerConnection(
     const webrtc::PeerConnectionInterface::RTCConfiguration& config,

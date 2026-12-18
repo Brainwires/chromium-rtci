@@ -33,29 +33,37 @@ use rtci::rtp_transceiver::rtp_sender::RtpCodecKind;
 use rtci::rtp_transceiver::{RTCRtpTransceiverDirection, RTCRtpTransceiverInit};
 use rtci::sansio::Protocol;
 use rtci::shared::marshal::{Marshal, Unmarshal};
-use rtci::statistics::StatsSelector;
 use rtci::statistics::report::{RTCStatsReport, RTCStatsReportEntry};
+use rtci::statistics::{DecoderStatsUpdate, EncoderStatsUpdate, StatsSelector};
 use rtci_stream_driver::peer::{PeerDriver, PeerDriverConfig};
-use rtci_stream_driver::runtime::TokioRuntime;
+use rtci_stream_driver::runtime::{
+    AsyncTcpListener, AsyncTcpStream, AsyncUdpSocket, BoxFuture, JoinHandle, LocalInterface,
+    MulticastConfig, RecvMeta, Runtime, TokioRuntime, Transmit,
+};
 use rtci_stream_driver::sockets::AddressSelection;
 use rtci_stream_driver::task::{PeerHandle, PeerTaskEvent, task as peer_task};
 use serde::Deserialize;
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::ffi::{CStr, CString, c_char, c_void};
-use std::net::IpAddr;
+use std::fmt;
+use std::future::Future;
+use std::io::{self, IoSliceMut};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::pin::Pin;
 use std::ptr;
 use std::slice;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
+use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
 /// Static NUL-terminated version string returned by [`rtci_cr_version`].
 const VERSION_CSTR: &[u8] = concat!("rtci-chromium-bridge/", env!("CARGO_PKG_VERSION"), "\0").as_bytes();
 
 /// Monotonic ABI version for the Chromium bridge header.
-pub const RTCI_CR_ABI_VERSION: u32 = 1;
+pub const RTCI_CR_ABI_VERSION: u32 = 2;
 
 // Global lightweight telemetry counters exposed via `rtci_cr_engine_metrics_json`.
 static FACTORIES_ACTIVE: AtomicUsize = AtomicUsize::new(0);
@@ -412,6 +420,552 @@ pub struct RtciCrCallbacks {
     >,
 }
 
+/// Callback invoked by the embedder's socket broker when a UDP datagram arrives.
+pub type RtciCrUdpRecvCallback = unsafe extern "C" fn(
+    rust_socket_ctx: *mut c_void,
+    src_ip: *const c_char,
+    src_port: u16,
+    data: *const u8,
+    len: usize,
+    ecn: i8,
+);
+
+/// Callback invoked by the embedder's socket broker for each local network interface.
+pub type RtciCrInterfaceCallback = unsafe extern "C" fn(
+    rust_ctx: *mut c_void,
+    name: *const c_char,
+    ip: *const c_char,
+    prefix_len: i32,
+);
+
+/// Callback invoked by the embedder's socket broker for each resolved IP address.
+pub type RtciCrResolveCallback = unsafe extern "C" fn(
+    rust_ctx: *mut c_void,
+    ip: *const c_char,
+    port: u16,
+);
+
+/// C vtable bridging Chromium's sandboxed `P2PSocketManager` (`IpcPacketSocketFactory` +
+/// `IpcNetworkManager`) into [`rtci_stream_driver::runtime::Runtime`].
+#[repr(C)]
+#[derive(Copy, Clone, Default)]
+pub struct RtciCrSocketOps {
+    pub udp_bind: Option<
+        unsafe extern "C" fn(
+            broker_user_data: *mut c_void,
+            local_ip: *const c_char,
+            local_port: u16,
+            on_recv: RtciCrUdpRecvCallback,
+            rust_socket_ctx: *mut c_void,
+            out_bound_ip: *mut c_char,
+            out_bound_ip_cap: usize,
+            out_bound_port: *mut u16,
+        ) -> i64,
+    >,
+    pub udp_send_to: Option<
+        unsafe extern "C" fn(
+            broker_user_data: *mut c_void,
+            socket_id: i64,
+            dst_ip: *const c_char,
+            dst_port: u16,
+            data: *const u8,
+            len: usize,
+            traffic_class: u8,
+        ) -> i32,
+    >,
+    pub udp_close: Option<unsafe extern "C" fn(broker_user_data: *mut c_void, socket_id: i64)>,
+    pub get_interfaces: Option<
+        unsafe extern "C" fn(
+            broker_user_data: *mut c_void,
+            on_iface: RtciCrInterfaceCallback,
+            rust_ctx: *mut c_void,
+        ) -> i32,
+    >,
+    pub resolve_host: Option<
+        unsafe extern "C" fn(
+            broker_user_data: *mut c_void,
+            host: *const c_char,
+            port: u16,
+            on_addr: RtciCrResolveCallback,
+            rust_ctx: *mut c_void,
+        ) -> i32,
+    >,
+}
+
+// ============================================================================
+// Chromium P2PSocketManager Runtime (`rtci_stream_driver::runtime::Runtime`)
+// ============================================================================
+
+struct BrokeredDatagram {
+    from: SocketAddr,
+    data: Vec<u8>,
+    ecn: Option<u8>,
+}
+
+struct BrokeredUdpRecvState {
+    queue: VecDeque<BrokeredDatagram>,
+    waker: Option<Waker>,
+    closed: bool,
+}
+
+struct BrokeredUdpCallbackCtx {
+    state: Arc<Mutex<BrokeredUdpRecvState>>,
+}
+
+unsafe extern "C" fn brokered_udp_on_recv(
+    rust_socket_ctx: *mut c_void,
+    src_ip: *const c_char,
+    src_port: u16,
+    data: *const u8,
+    len: usize,
+    ecn: i8,
+) {
+    if rust_socket_ctx.is_null() || src_ip.is_null() || (len > 0 && data.is_null()) {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: `rust_socket_ctx` points to a heap-allocated `BrokeredUdpCallbackCtx`
+        // kept alive until after `udp_close` synchronously completes.
+        let ctx = unsafe { &*(rust_socket_ctx as *const BrokeredUdpCallbackCtx) };
+        // SAFETY: `src_ip` is a valid NUL-terminated IP string provided by C++.
+        let Ok(ip_str) = (unsafe { CStr::from_ptr(src_ip) }).to_str() else {
+            return;
+        };
+        let Ok(ip) = ip_str.parse::<IpAddr>() else {
+            return;
+        };
+        let bytes = if len == 0 {
+            Vec::new()
+        } else {
+            // SAFETY: `data` points to `len` readable bytes for the duration of this call.
+            unsafe { slice::from_raw_parts(data, len) }.to_vec()
+        };
+        let ecn_opt = if ecn >= 0 { Some((ecn as u8) & 0x03) } else { None };
+        let waker = {
+            let Ok(mut guard) = ctx.state.lock() else {
+                return;
+            };
+            if guard.closed {
+                return;
+            }
+            // Bound queue depth to avoid unbounded growth under bursts.
+            if guard.queue.len() < 4096 {
+                guard.queue.push_back(BrokeredDatagram {
+                    from: SocketAddr::new(ip, src_port),
+                    data: bytes,
+                    ecn: ecn_opt,
+                });
+            }
+            guard.waker.take()
+        };
+        if let Some(w) = waker {
+            w.wake();
+        }
+    }));
+}
+
+struct ChromiumUdpSocket {
+    socket_id: i64,
+    local_addr: SocketAddr,
+    ops: RtciCrSocketOps,
+    broker_ud: SendUserData,
+    state: Arc<Mutex<BrokeredUdpRecvState>>,
+    callback_ctx_ptr: *mut BrokeredUdpCallbackCtx,
+}
+
+// SAFETY: `callback_ctx_ptr` is exclusively freed in `Drop` after `udp_close` synchronously
+// detaches the Chromium socket callback; `broker_ud` is synchronized by `RtciCrPeerConnection`
+// shutdown ordering.
+unsafe impl Send for ChromiumUdpSocket {}
+unsafe impl Sync for ChromiumUdpSocket {}
+
+impl fmt::Debug for ChromiumUdpSocket {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ChromiumUdpSocket")
+            .field("socket_id", &self.socket_id)
+            .field("local_addr", &self.local_addr)
+            .finish()
+    }
+}
+
+impl Drop for ChromiumUdpSocket {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.closed = true;
+            if let Some(w) = guard.waker.take() {
+                w.wake();
+            }
+        }
+        if let Some(close_fn) = self.ops.udp_close {
+            // SAFETY: `close_fn` synchronously detaches the C++ socket before returning.
+            unsafe { close_fn(self.broker_ud.0, self.socket_id) };
+        }
+        if !self.callback_ctx_ptr.is_null() {
+            // SAFETY: `udp_close` has returned so no further `brokered_udp_on_recv` calls
+            // can reference `callback_ctx_ptr`.
+            let _ = unsafe { Box::from_raw(self.callback_ctx_ptr) };
+            self.callback_ctx_ptr = ptr::null_mut();
+        }
+    }
+}
+
+impl AsyncUdpSocket for ChromiumUdpSocket {
+    fn poll_send(&self, _cx: &mut Context<'_>, transmit: &Transmit<'_>) -> Poll<io::Result<usize>> {
+        let Some(send_fn) = self.ops.udp_send_to else {
+            return Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "udp_send_to not configured",
+            )));
+        };
+        let Ok(c_ip) = CString::new(transmit.destination.ip().to_string()) else {
+            return Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid destination IP",
+            )));
+        };
+        // SAFETY: `send_fn` copies/dispatches the buffer synchronously or before returning.
+        let sent = unsafe {
+            send_fn(
+                self.broker_ud.0,
+                self.socket_id,
+                c_ip.as_ptr(),
+                transmit.destination.port(),
+                transmit.contents.as_ptr(),
+                transmit.contents.len(),
+                transmit.traffic_class,
+            )
+        };
+        if sent < 0 {
+            Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "P2PSocketManager udp_send_to failed",
+            )))
+        } else {
+            Poll::Ready(Ok(sent as usize))
+        }
+    }
+
+    fn poll_recv(
+        &self,
+        cx: &mut Context<'_>,
+        bufs: &mut [IoSliceMut<'_>],
+        meta: &mut [RecvMeta],
+    ) -> Poll<io::Result<usize>> {
+        if bufs.is_empty() || meta.is_empty() {
+            return Poll::Ready(Ok(0));
+        }
+        let Ok(mut guard) = self.state.lock() else {
+            return Poll::Ready(Err(io::Error::other("socket mutex poisoned")));
+        };
+        let max_n = bufs.len().min(meta.len());
+        let mut count = 0usize;
+        while count < max_n {
+            let Some(pkt) = guard.queue.pop_front() else {
+                break;
+            };
+            let dst = &mut bufs[count];
+            let copy_len = pkt.data.len().min(dst.len());
+            dst[..copy_len].copy_from_slice(&pkt.data[..copy_len]);
+            meta[count] = RecvMeta {
+                addr: pkt.from,
+                len: copy_len,
+                stride: copy_len,
+                ecn: pkt.ecn,
+                dst_ip: Some(self.local_addr.ip()),
+            };
+            count += 1;
+        }
+        if count > 0 {
+            return Poll::Ready(Ok(count));
+        }
+        if guard.closed {
+            return Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::ConnectionReset,
+                "P2PSocketManager UDP socket closed",
+            )));
+        }
+        guard.waker = Some(cx.waker().clone());
+        Poll::Pending
+    }
+
+    fn local_addr(&self) -> io::Result<SocketAddr> {
+        Ok(self.local_addr)
+    }
+
+    fn max_receive_batch(&self) -> usize {
+        8
+    }
+
+    fn traffic_class(&self) -> io::Result<u32> {
+        Ok(0)
+    }
+
+    fn unmarked(&self) -> bool {
+        true
+    }
+}
+
+unsafe extern "C" fn collect_interface_cb(
+    rust_ctx: *mut c_void,
+    name: *const c_char,
+    ip: *const c_char,
+    prefix_len: i32,
+) {
+    if rust_ctx.is_null() || ip.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: `rust_ctx` is a `&mut Vec<LocalInterface>` on the caller's stack.
+        let out = unsafe { &mut *(rust_ctx as *mut Vec<LocalInterface>) };
+        let iface_name = if name.is_null() {
+            "net0".to_string()
+        } else {
+            // SAFETY: `name` is a valid NUL-terminated string.
+            unsafe { CStr::from_ptr(name) }
+                .to_str()
+                .unwrap_or("net0")
+                .to_string()
+        };
+        // SAFETY: `ip` is a valid NUL-terminated IP string.
+        let Ok(ip_str) = (unsafe { CStr::from_ptr(ip) }).to_str() else {
+            return;
+        };
+        let Ok(parsed_ip) = ip_str.parse::<IpAddr>() else {
+            return;
+        };
+        let mut entry = LocalInterface::new(iface_name, parsed_ip);
+        if (0..=128).contains(&prefix_len) {
+            entry = entry.with_prefix_len(prefix_len as u8);
+        }
+        out.push(entry);
+    }));
+}
+
+unsafe extern "C" fn collect_resolve_cb(rust_ctx: *mut c_void, ip: *const c_char, port: u16) {
+    if rust_ctx.is_null() || ip.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: `rust_ctx` is a `&mut Vec<SocketAddr>` on the caller's stack.
+        let out = unsafe { &mut *(rust_ctx as *mut Vec<SocketAddr>) };
+        // SAFETY: `ip` is a valid NUL-terminated IP string.
+        let Ok(ip_str) = (unsafe { CStr::from_ptr(ip) }).to_str() else {
+            return;
+        };
+        if let Ok(parsed_ip) = ip_str.parse::<IpAddr>() {
+            out.push(SocketAddr::new(parsed_ip, port));
+        }
+    }));
+}
+
+/// [`Runtime`] implementation backed by Chromium's sandboxed `P2PSocketManager` Mojo IPC
+/// (`IpcPacketSocketFactory` + `IpcNetworkManager`) for all network I/O, while sharing the
+/// factory's [`TokioRuntime`] for async tasks and timers. Zero direct OS `socket(2)` calls
+/// are issued inside the renderer process.
+struct ChromiumP2pRuntime {
+    tokio_rt: Arc<TokioRuntime>,
+    ops: RtciCrSocketOps,
+    broker_ud: SendUserData,
+}
+
+impl fmt::Debug for ChromiumP2pRuntime {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ChromiumP2pRuntime").finish()
+    }
+}
+
+impl Runtime for ChromiumP2pRuntime {
+    fn spawn(&self, future: BoxFuture<'static, ()>) -> Box<dyn JoinHandle> {
+        self.tokio_rt.spawn(future)
+    }
+
+    fn now(&self) -> Instant {
+        self.tokio_rt.now()
+    }
+
+    fn sleep_until(&self, deadline: Instant) -> BoxFuture<'static, ()> {
+        self.tokio_rt.sleep_until(deadline)
+    }
+
+    fn bind_udp(&self, local: SocketAddr) -> io::Result<Arc<dyn AsyncUdpSocket>> {
+        let Some(bind_fn) = self.ops.udp_bind else {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "udp_bind callback missing",
+            ));
+        };
+        let c_local_ip = CString::new(local.ip().to_string())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid local IP"))?;
+
+        let recv_state = Arc::new(Mutex::new(BrokeredUdpRecvState {
+            queue: VecDeque::new(),
+            waker: None,
+            closed: false,
+        }));
+        let cb_ctx = Box::into_raw(Box::new(BrokeredUdpCallbackCtx {
+            state: recv_state.clone(),
+        }));
+
+        let mut bound_ip_buf = [0u8; 64];
+        let mut bound_port: u16 = 0;
+
+        // SAFETY: All pointers are valid for the duration of `bind_fn`.
+        let sock_id = unsafe {
+            bind_fn(
+                self.broker_ud.0,
+                c_local_ip.as_ptr(),
+                local.port(),
+                brokered_udp_on_recv,
+                cb_ctx.cast::<c_void>(),
+                bound_ip_buf.as_mut_ptr().cast::<c_char>(),
+                bound_ip_buf.len(),
+                &mut bound_port,
+            )
+        };
+        if sock_id < 0 {
+            // SAFETY: Bind failed, so C++ did not retain `cb_ctx`.
+            let _ = unsafe { Box::from_raw(cb_ctx) };
+            return Err(io::Error::new(
+                io::ErrorKind::AddrNotAvailable,
+                format!("P2PSocketManager failed to bind UDP on {local}"),
+            ));
+        }
+
+        // Ensure NUL termination before parsing bound IP.
+        bound_ip_buf[bound_ip_buf.len() - 1] = 0;
+        // SAFETY: `bound_ip_buf` is NUL-terminated.
+        let bound_ip_str = unsafe { CStr::from_ptr(bound_ip_buf.as_ptr().cast::<c_char>()) }
+            .to_str()
+            .unwrap_or("");
+        let bound_ip = bound_ip_str.parse::<IpAddr>().unwrap_or(local.ip());
+        let bound_addr = SocketAddr::new(bound_ip, bound_port);
+
+        Ok(Arc::new(ChromiumUdpSocket {
+            socket_id: sock_id,
+            local_addr: bound_addr,
+            ops: self.ops,
+            broker_ud: self.broker_ud,
+            state: recv_state,
+            callback_ctx_ptr: cb_ctx,
+        }))
+    }
+
+    fn bind_udp_multicast(&self, _config: &MulticastConfig) -> io::Result<Arc<dyn AsyncUdpSocket>> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "multicast UDP disabled under Chromium P2PSocketManager sandbox",
+        ))
+    }
+
+    fn listen_tcp(
+        &self,
+        _local: SocketAddr,
+        _reuse_address: bool,
+    ) -> io::Result<Arc<dyn AsyncTcpListener>> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "TCP listener disabled under Chromium P2PSocketManager",
+        ))
+    }
+
+    fn connect_tcp(
+        &self,
+        _local: SocketAddr,
+        _remote: SocketAddr,
+        _reuse_address: bool,
+    ) -> BoxFuture<'static, io::Result<Arc<dyn AsyncTcpStream>>> {
+        Box::pin(std::future::ready(Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "TCP connect not yet brokered via Chromium P2PSocketManager",
+        ))))
+    }
+
+    fn resolve_host(
+        &self,
+        host: &str,
+        port: u16,
+    ) -> BoxFuture<'static, io::Result<Vec<SocketAddr>>> {
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            return Box::pin(std::future::ready(Ok(vec![SocketAddr::new(ip, port)])));
+        }
+        let Some(resolve_fn) = self.ops.resolve_host else {
+            return Box::pin(std::future::ready(Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "DNS resolve_host not provided by P2PSocketManager broker",
+            ))));
+        };
+        let host_owned = host.to_string();
+        let broker_ud = self.broker_ud;
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let ud = broker_ud;
+                let c_host = CString::new(host_owned)
+                    .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid host"))?;
+                let mut addrs: Vec<SocketAddr> = Vec::new();
+                // SAFETY: `addrs` lives on this stack for the duration of `resolve_fn`.
+                let rc = unsafe {
+                    resolve_fn(
+                        ud.0,
+                        c_host.as_ptr(),
+                        port,
+                        collect_resolve_cb,
+                        (&mut addrs as *mut Vec<SocketAddr>).cast::<c_void>(),
+                    )
+                };
+                if rc < 0 {
+                    Err(io::Error::other("P2PSocketManager DNS resolution failed"))
+                } else {
+                    Ok(addrs)
+                }
+            })
+            .await
+            .map_err(|e| io::Error::other(format!("resolve_host join error: {e}")))?
+        })
+    }
+
+    fn block_on(&self, future: Pin<Box<dyn Future<Output = ()> + '_>>) {
+        self.tokio_rt.block_on(future);
+    }
+
+    fn interfaces(&self) -> io::Result<Vec<LocalInterface>> {
+        let mut ifaces: Vec<LocalInterface> = Vec::new();
+        if let Some(get_ifaces) = self.ops.get_interfaces {
+            // SAFETY: `ifaces` lives on this stack for the duration of `get_ifaces`.
+            let rc = unsafe {
+                get_ifaces(
+                    self.broker_ud.0,
+                    collect_interface_cb,
+                    (&mut ifaces as *mut Vec<LocalInterface>).cast::<c_void>(),
+                )
+            };
+            if rc < 0 {
+                return Err(io::Error::other("P2PSocketManager get_interfaces failed"));
+            }
+        }
+        if ifaces.is_empty() {
+            // Safe loopback fallback when no host interfaces were exposed yet.
+            ifaces.push(LocalInterface::new("lo0", IpAddr::V4(Ipv4Addr::LOCALHOST)));
+        }
+        Ok(ifaces)
+    }
+
+    fn preferred_source(&self, ipv6: bool) -> Option<IpAddr> {
+        // Never issue a direct OS `socket(2)` probe inside Chromium's sandboxed renderer;
+        // pick the first interface of the requested family reported by Chromium's
+        // `IpcNetworkManager` (which already orders the default-route interface first).
+        self.interfaces()
+            .ok()?
+            .into_iter()
+            .find(|i| i.ip.is_ipv6() == ipv6 && !i.ip.is_loopback())
+            .map(|i| i.ip)
+    }
+
+    fn route_source(&self, _destination: IpAddr) -> Option<IpAddr> {
+        // Never issue a direct OS `socket(2)` probe inside Chromium's sandboxed renderer.
+        None
+    }
+}
+
 /// Wrapper making the raw C `user_data` pointer `Send` into the event pump task.
 /// Safety: the embedder guarantees `user_data` outlives [`rtci_cr_pc_destroy`], and
 /// [`rtci_cr_pc_destroy`] joins the event pump task before returning.
@@ -475,7 +1029,10 @@ impl Default for IceServerUrls {
     }
 }
 
-fn build_peer_connection(cfg: &BridgeConfigJson) -> Result<(RTCPeerConnection, PeerDriverConfig), String> {
+fn build_peer_connection(
+    cfg: &BridgeConfigJson,
+    use_socket_broker: bool,
+) -> Result<(RTCPeerConnection, PeerDriverConfig), String> {
     let profile = match cfg.profile.as_deref().unwrap_or("chrome") {
         "chrome" => BehaviourProfile::Chrome,
         "rfc" => BehaviourProfile::Rfc,
@@ -487,6 +1044,13 @@ fn build_peer_connection(cfg: &BridgeConfigJson) -> Result<(RTCPeerConnection, P
     let mut setting_builder = SettingEngineBuilder::new().with_behaviour_profile(profile);
     if let Some(prefer_1024) = cfg.prefer_post_quantum_1024 {
         setting_builder = setting_builder.dtls(|d| d.with_prefer_post_quantum_1024(prefer_1024));
+    }
+    if use_socket_broker || cfg.mdns_sockets == Some(false) {
+        // Under Chromium's P2PSocketManager sandbox, raw multicast UDP sockets on
+        // port 5353 are disallowed in the renderer; Chromium's own IpcNetworkManager /
+        // MdnsResponder handles IP privacy policy at the browser layer.
+        setting_builder =
+            setting_builder.mdns(|m| m.with_mode(rtci::ice::mdns::MulticastDnsMode::Disabled));
     }
     let setting_engine = setting_builder.build();
 
@@ -555,7 +1119,9 @@ fn build_peer_connection(cfg: &BridgeConfigJson) -> Result<(RTCPeerConnection, P
         PeerDriverConfig::on(addrs).with_mdns_sockets(mdns)
     } else {
         let mut dc = PeerDriverConfig::on_interfaces(
-            AddressSelection::default().with_loopback_when_alone(true),
+            AddressSelection::default()
+                .with_user_consent(true)
+                .with_loopback_when_alone(true),
         );
         if let Some(mdns) = cfg.mdns_sockets {
             dc = dc.with_mdns_sockets(mdns);
@@ -804,6 +1370,28 @@ pub unsafe extern "C" fn rtci_cr_pc_create(
     callbacks: *const RtciCrCallbacks,
     user_data: *mut c_void,
 ) -> *mut RtciCrPeerConnection {
+    // SAFETY: Delegates directly to `rtci_cr_pc_create_ex` with no custom socket broker.
+    unsafe { rtci_cr_pc_create_ex(factory, config_json, callbacks, user_data, ptr::null(), ptr::null_mut()) }
+}
+
+/// Creates a new peer connection backed by `rtci`, optionally routing all network I/O
+/// through Chromium's sandboxed `P2PSocketManager` when `socket_ops` is non-null.
+///
+/// # Safety
+/// - `factory` must be a valid pointer from [`rtci_cr_factory_create`].
+/// - `config_json`, if non-null, must be a valid NUL-terminated UTF-8 string.
+/// - `callbacks`, if non-null, must point to a valid [`RtciCrCallbacks`] struct.
+/// - `socket_ops`, if non-null, must point to a valid [`RtciCrSocketOps`] struct whose
+///   `socket_user_data` outlives [`rtci_cr_pc_destroy`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rtci_cr_pc_create_ex(
+    factory: *mut RtciCrFactory,
+    config_json: *const c_char,
+    callbacks: *const RtciCrCallbacks,
+    user_data: *mut c_void,
+    socket_ops: *const RtciCrSocketOps,
+    socket_user_data: *mut c_void,
+) -> *mut RtciCrPeerConnection {
     clear_last_error();
     let res = catch_unwind(AssertUnwindSafe(|| {
         if factory.is_null() {
@@ -837,7 +1425,8 @@ pub unsafe extern "C" fn rtci_cr_pc_create(
             unsafe { *callbacks }
         };
 
-        let (pc, driver_cfg) = match build_peer_connection(&cfg) {
+        let use_socket_broker = !socket_ops.is_null();
+        let (pc, mut driver_cfg) = match build_peer_connection(&cfg, use_socket_broker) {
             Ok(pair) => pair,
             Err(e) => {
                 set_last_error(e);
@@ -845,7 +1434,21 @@ pub unsafe extern "C" fn rtci_cr_pc_create(
             }
         };
 
-        let driver = PeerDriver::with_runtime(factory_ref.rtci_runtime.clone(), pc, driver_cfg);
+        let driver_runtime: Arc<dyn Runtime> = if use_socket_broker {
+            // SAFETY: Caller guarantees `socket_ops` is readable when non-null.
+            let ops = unsafe { *socket_ops };
+            // Sandboxed renderer uses Chromium's P2PSocketManager; disable raw multicast mDNS.
+            driver_cfg = driver_cfg.with_mdns_sockets(false);
+            Arc::new(ChromiumP2pRuntime {
+                tokio_rt: factory_ref.rtci_runtime.clone(),
+                ops,
+                broker_ud: SendUserData(socket_user_data),
+            })
+        } else {
+            factory_ref.rtci_runtime.clone()
+        };
+
+        let driver = PeerDriver::with_runtime(driver_runtime, pc, driver_cfg);
         let (task, handle, events) = peer_task(driver);
         let task_join = task.spawn();
 
@@ -1439,7 +2042,49 @@ pub unsafe extern "C" fn rtci_cr_pc_add_transceiver(
     })
 }
 
+/// Returns the primary send SSRC assigned to `transceiver_id` (0 if none or not found).
+///
+/// # Safety
+/// `pc` must be a valid pointer from [`rtci_cr_pc_create`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rtci_cr_pc_transceiver_ssrc(
+    pc: *mut RtciCrPeerConnection,
+    transceiver_id: u32,
+) -> u32 {
+    clear_last_error();
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        if pc.is_null() {
+            return 0u32;
+        }
+        // SAFETY: Caller guarantees `pc` is valid.
+        let pc_ref = unsafe { &*pc };
+        call_on_peer(&pc_ref.handle, move |d| {
+            let Some(sender_id) = d
+                .pc_mut()
+                .rtp_transceiver(transceiver_id as usize)
+                .and_then(|t| t.sender())
+            else {
+                return 0u32;
+            };
+            let Some(mut sender) = d.pc_mut().rtp_sender(sender_id) else {
+                return 0u32;
+            };
+            sender
+                .get_parameters()
+                .encodings
+                .first()
+                .and_then(|e| e.rtp_coding_parameters.ssrc)
+                .unwrap_or(0)
+        })
+        .unwrap_or(0)
+    }));
+    res.unwrap_or(0)
+}
+
 /// Writes a marshaled RTP packet to the sender of `transceiver_id`.
+///
+/// If `packet.header.ssrc == 0`, automatically populates the sender's primary SSRC.
+/// If `packet.header.payload_type == 0`, automatically populates the sender's primary codec PT.
 ///
 /// # Safety
 /// `pc` must be valid, and `rtp_bytes` must point to `len` readable bytes.
@@ -1464,7 +2109,7 @@ pub unsafe extern "C" fn rtci_cr_pc_write_rtp(
         let pc_ref = unsafe { &*pc };
         let raw = unsafe { slice::from_raw_parts(rtp_bytes, len) };
         let mut cursor = raw;
-        let packet = match rtci::rtp::Packet::unmarshal(&mut cursor) {
+        let mut packet = match rtci::rtp::Packet::unmarshal(&mut cursor) {
             Ok(p) => p,
             Err(e) => {
                 set_last_error(format!("invalid RTP packet: {e}"));
@@ -1484,6 +2129,26 @@ pub unsafe extern "C" fn rtci_cr_pc_write_rtp(
             let Some(mut sender) = d.pc_mut().rtp_sender(sender_id) else {
                 return Err(RtciCrStatus::ErrNotFound);
             };
+            if packet.header.ssrc == 0 || packet.header.payload_type == 0 {
+                let params = sender.get_parameters();
+                if packet.header.ssrc == 0
+                    && let Some(ssrc) = params
+                        .encodings
+                        .first()
+                        .and_then(|e| e.rtp_coding_parameters.ssrc)
+                {
+                    packet.header.ssrc = ssrc;
+                }
+                if packet.header.payload_type == 0
+                    && let Some(codec) = params
+                        .rtp_parameters
+                        .codecs
+                        .iter()
+                        .find(|c| !c.rtp_codec.mime_type.eq_ignore_ascii_case("video/rtx"))
+                {
+                    packet.header.payload_type = codec.payload_type;
+                }
+            }
             sender.write_rtp(now, packet).map_err(|e| {
                 set_last_error(format!("write_rtp failed: {e}"));
                 RtciCrStatus::ErrProtocol
@@ -1495,6 +2160,96 @@ pub unsafe extern "C" fn rtci_cr_pc_write_rtp(
                 RtciCrStatus::Ok
             }
             Ok(Err(status)) => status,
+            Err(status) => status,
+        }
+    })
+}
+
+/// Feeds real video encoder statistics into `rtci`'s W3C `outbound-rtp` stats accumulator.
+///
+/// # Safety
+/// `pc` must be a valid pointer from [`rtci_cr_pc_create`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rtci_cr_pc_update_encoder_stats(
+    pc: *mut RtciCrPeerConnection,
+    ssrc: u32,
+    frames_encoded: u32,
+    key_frames_encoded: u32,
+    frame_width: u32,
+    frame_height: u32,
+    frames_per_second: f64,
+    total_encode_time_sec: f64,
+) -> RtciCrStatus {
+    clear_last_error();
+    run_status(|| {
+        if pc.is_null() {
+            set_last_error("null pointer for `pc`");
+            return RtciCrStatus::ErrNull;
+        }
+        // SAFETY: Caller guarantees `pc` is valid.
+        let pc_ref = unsafe { &*pc };
+        let update = EncoderStatsUpdate {
+            frame_width: (frame_width > 0).then_some(frame_width),
+            frame_height: (frame_height > 0).then_some(frame_height),
+            frames_per_second: frames_per_second.is_finite().then_some(frames_per_second),
+            frames_sent: Some(frames_encoded),
+            frames_encoded: Some(frames_encoded),
+            key_frames_encoded: Some(key_frames_encoded),
+            total_encode_time: total_encode_time_sec
+                .is_finite()
+                .then_some(total_encode_time_sec),
+            ..Default::default()
+        };
+        match call_on_peer(&pc_ref.handle, move |d| {
+            d.pc_mut().update_encoder_stats(ssrc, update)
+        }) {
+            Ok(_) => RtciCrStatus::Ok,
+            Err(status) => status,
+        }
+    })
+}
+
+/// Feeds real video decoder statistics into `rtci`'s W3C `inbound-rtp` stats accumulator.
+///
+/// # Safety
+/// `pc` must be a valid pointer from [`rtci_cr_pc_create`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rtci_cr_pc_update_decoder_stats(
+    pc: *mut RtciCrPeerConnection,
+    ssrc: u32,
+    frames_received: u32,
+    frames_decoded: u32,
+    key_frames_decoded: u32,
+    frame_width: u32,
+    frame_height: u32,
+    frames_per_second: f64,
+    total_decode_time_sec: f64,
+) -> RtciCrStatus {
+    clear_last_error();
+    run_status(|| {
+        if pc.is_null() {
+            set_last_error("null pointer for `pc`");
+            return RtciCrStatus::ErrNull;
+        }
+        // SAFETY: Caller guarantees `pc` is valid.
+        let pc_ref = unsafe { &*pc };
+        let update = DecoderStatsUpdate {
+            frames_received: Some(frames_received),
+            frames_decoded: Some(frames_decoded),
+            key_frames_decoded: Some(key_frames_decoded),
+            frames_rendered: Some(frames_decoded),
+            frame_width: (frame_width > 0).then_some(frame_width),
+            frame_height: (frame_height > 0).then_some(frame_height),
+            frames_per_second: frames_per_second.is_finite().then_some(frames_per_second),
+            total_decode_time: total_decode_time_sec
+                .is_finite()
+                .then_some(total_decode_time_sec),
+            ..Default::default()
+        };
+        match call_on_peer(&pc_ref.handle, move |d| {
+            d.pc_mut().update_decoder_stats(ssrc, update)
+        }) {
+            Ok(_) => RtciCrStatus::Ok,
             Err(status) => status,
         }
     })

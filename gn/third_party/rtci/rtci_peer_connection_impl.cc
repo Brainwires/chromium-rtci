@@ -10,6 +10,8 @@
 #include <cctype>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -26,14 +28,21 @@
 #include "base/logging.h"
 #include "base/no_destructor.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/synchronization/waitable_event.h"
+#include "base/task/sequenced_task_runner.h"
+#include "base/task/thread_pool.h"
+#include "base/threading/platform_thread.h"
+#include "base/time/time.h"
 #include "base/values.h"
 #include "third_party/abseil-cpp/absl/functional/any_invocable.h"
 #include "third_party/rtci/include/rtci_chromium_bridge.h"
 #include "third_party/webrtc/api/adaptation/resource.h"
+#include "third_party/webrtc/api/async_dns_resolver.h"
 #include "third_party/webrtc/api/data_channel_event_observer_interface.h"
 #include "third_party/webrtc/api/data_channel_interface.h"
 #include "third_party/webrtc/api/dtls_transport_interface.h"
 #include "third_party/webrtc/api/dtmf_sender_interface.h"
+#include "third_party/webrtc/api/environment/environment_factory.h"
 #include "third_party/webrtc/api/jsep.h"
 #include "third_party/webrtc/api/make_ref_counted.h"
 #include "third_party/webrtc/api/media_stream_interface.h"
@@ -53,7 +62,19 @@
 #include "third_party/webrtc/api/stats/rtc_stats_report.h"
 #include "third_party/webrtc/api/stats/rtcstats_objects.h"
 #include "third_party/webrtc/api/units/timestamp.h"
+#include "third_party/webrtc/api/video/encoded_image.h"
+#include "third_party/webrtc/api/video/i420_buffer.h"
+#include "third_party/webrtc/api/video/video_bitrate_allocation.h"
+#include "third_party/webrtc/api/video/video_frame.h"
+#include "third_party/webrtc/api/video/video_sink_interface.h"
+#include "third_party/webrtc/api/video_codecs/sdp_video_format.h"
+#include "third_party/webrtc/api/video_codecs/video_codec.h"
+#include "third_party/webrtc/api/video_codecs/video_decoder.h"
+#include "third_party/webrtc/api/video_codecs/video_encoder.h"
+#include "third_party/webrtc/pc/session_description.h"
+#include "third_party/webrtc/rtc_base/async_packet_socket.h"
 #include "third_party/webrtc/rtc_base/copy_on_write_buffer.h"
+#include "third_party/webrtc/rtc_base/socket_address.h"
 #include "third_party/webrtc/rtc_base/time_utils.h"
 
 namespace rtci_chromium {
@@ -598,6 +619,13 @@ webrtc::scoped_refptr<webrtc::RTCStatsReport> ParseStatsReportFromJson(
       stats->bytes_received = GetOptionalUint64(*entry, "bytesReceived");
       stats->packets_lost = GetOptionalInt32(*entry, "packetsLost");
       stats->jitter = GetOptionalDouble(*entry, "jitter");
+      stats->frames_received = GetOptionalUint32(*entry, "framesReceived");
+      stats->frames_decoded = GetOptionalUint32(*entry, "framesDecoded");
+      stats->key_frames_decoded = GetOptionalUint32(*entry, "keyFramesDecoded");
+      stats->frame_width = GetOptionalUint32(*entry, "frameWidth");
+      stats->frame_height = GetOptionalUint32(*entry, "frameHeight");
+      stats->frames_per_second = GetOptionalDouble(*entry, "framesPerSecond");
+      stats->total_decode_time = GetOptionalDouble(*entry, "totalDecodeTime");
       report->AddStats(std::move(stats));
     } else if (type == "outbound-rtp") {
       auto stats = std::make_unique<webrtc::RTCOutboundRtpStreamStats>(id, ts);
@@ -609,6 +637,14 @@ webrtc::scoped_refptr<webrtc::RTCStatsReport> ParseStatsReportFromJson(
       stats->packets_sent = GetOptionalUint64(*entry, "packetsSent");
       stats->bytes_sent = GetOptionalUint64(*entry, "bytesSent");
       stats->active = GetOptionalBool(*entry, "active");
+      stats->frames_encoded = GetOptionalUint32(*entry, "framesEncoded");
+      stats->key_frames_encoded =
+          GetOptionalUint32(*entry, "keyFramesEncoded");
+      stats->frames_sent = GetOptionalUint32(*entry, "framesSent");
+      stats->frame_width = GetOptionalUint32(*entry, "frameWidth");
+      stats->frame_height = GetOptionalUint32(*entry, "frameHeight");
+      stats->frames_per_second = GetOptionalDouble(*entry, "framesPerSecond");
+      stats->total_encode_time = GetOptionalDouble(*entry, "totalEncodeTime");
       report->AddStats(std::move(stats));
     }
   }
@@ -624,6 +660,480 @@ struct SharedBridgeHandle {
   std::mutex mutex;
   RtciCrPeerConnection* pc = nullptr;
   bool closed = false;
+  std::atomic<bool> connected{false};
+};
+
+// ============================================================================
+// Chromium P2PSocketManager Broker (`IpcPacketSocketFactory` + `IpcNetworkManager`)
+// ============================================================================
+
+class RtciChromiumSocketBroker {
+ public:
+  RtciChromiumSocketBroker(webrtc::Thread* network_thread,
+                           webrtc::PacketSocketFactory* socket_factory,
+                           webrtc::NetworkManager* network_manager,
+                           webrtc::Environment env)
+      : network_thread_(network_thread),
+        socket_factory_(socket_factory),
+        network_manager_(network_manager),
+        env_(std::move(env)) {
+    if (network_thread_ && network_manager_) {
+      network_thread_->PostTask([nm = network_manager_]() {
+        nm->StartUpdating();
+      });
+    }
+  }
+
+  ~RtciChromiumSocketBroker() {
+    CloseAll();
+    if (network_thread_ && network_manager_) {
+      network_thread_->PostTask([nm = network_manager_]() {
+        nm->StopUpdating();
+      });
+    }
+  }
+
+  RtciCrSocketOps BuildSocketOps() const {
+    RtciCrSocketOps ops{};
+    ops.udp_bind = &StaticUdpBind;
+    ops.udp_send_to = &StaticUdpSendTo;
+    ops.udp_close = &StaticUdpClose;
+    ops.get_interfaces = &StaticGetInterfaces;
+    ops.resolve_host = &StaticResolveHost;
+    return ops;
+  }
+
+  void CloseAll() {
+    if (!network_thread_) {
+      return;
+    }
+    auto close_task = [this]() {
+      std::unordered_map<int64_t, std::unique_ptr<SocketEntry>> to_close;
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        to_close.swap(sockets_);
+      }
+      for (auto& [id, entry] : to_close) {
+        entry->closed.store(true, std::memory_order_release);
+        if (entry->socket) {
+          entry->socket->DeregisterReceivedPacketCallback();
+          entry->socket->UnsubscribeAddressReady(entry.get());
+          entry->socket->UnsubscribeCloseEvent(entry.get());
+          entry->socket->Close();
+        }
+      }
+      to_close.clear();
+    };
+    if (network_thread_->IsCurrent()) {
+      close_task();
+    } else {
+      base::WaitableEvent done;
+      network_thread_->PostTask([&]() {
+        close_task();
+        done.Signal();
+      });
+      done.TimedWait(base::Seconds(2));
+    }
+  }
+
+ private:
+  struct SocketEntry {
+    std::unique_ptr<webrtc::AsyncPacketSocket> socket;
+    RtciCrUdpRecvCallback on_recv = nullptr;
+    void* rust_socket_ctx = nullptr;
+    std::atomic<bool> closed{false};
+  };
+
+  int64_t UdpBind(const char* local_ip,
+                  uint16_t local_port,
+                  RtciCrUdpRecvCallback on_recv,
+                  void* rust_socket_ctx,
+                  char* out_bound_ip,
+                  size_t out_bound_ip_cap,
+                  uint16_t* out_bound_port) {
+    if (!network_thread_ || !socket_factory_ || !local_ip || !out_bound_ip ||
+        out_bound_ip_cap == 0 || !out_bound_port) {
+      return -1;
+    }
+    struct BindState {
+      std::mutex mutex;
+      webrtc::SocketAddress bound_addr;
+      bool bind_ok = false;
+      int64_t assigned_id = -1;
+      base::WaitableEvent done;
+    };
+    auto bind_state = std::make_shared<BindState>();
+    const std::string ip_str(local_ip);
+
+    auto do_bind = [this, ip_str, local_port, on_recv, rust_socket_ctx,
+                    bind_state]() {
+      webrtc::SocketAddress local_addr(ip_str, local_port);
+      auto sock = socket_factory_->CreateUdpSocket(env_, local_addr, 0, 0);
+      if (!sock) {
+        bind_state->done.Signal();
+        return;
+      }
+
+      auto entry = std::make_unique<SocketEntry>();
+      entry->on_recv = on_recv;
+      entry->rust_socket_ctx = rust_socket_ctx;
+      SocketEntry* raw_entry = entry.get();
+
+      sock->RegisterReceivedPacketCallback(
+          [raw_entry](webrtc::AsyncPacketSocket* /*s*/,
+                      const webrtc::ReceivedIpPacket& pkt) {
+            if (raw_entry->closed.load(std::memory_order_acquire) ||
+                !raw_entry->on_recv) {
+              return;
+            }
+            const std::string src_ip = pkt.source_address().ipaddr().ToString();
+            const uint16_t src_port = pkt.source_address().port();
+            const std::span<const uint8_t> payload = pkt.payload();
+            int8_t ecn = -1;
+            switch (pkt.ecn()) {
+              case webrtc::EcnMarking::kNotEct:
+                ecn = 0;
+                break;
+              case webrtc::EcnMarking::kEct1:
+                ecn = 1;
+                break;
+              case webrtc::EcnMarking::kEct0:
+                ecn = 2;
+                break;
+              case webrtc::EcnMarking::kCe:
+                ecn = 3;
+                break;
+            }
+            raw_entry->on_recv(raw_entry->rust_socket_ctx, src_ip.c_str(),
+                               src_port, payload.data(), payload.size(), ecn);
+          });
+
+      const int64_t id = next_socket_id_.fetch_add(1, std::memory_order_acq_rel);
+      const bool already_bound =
+          (sock->GetState() == webrtc::AsyncPacketSocket::STATE_BOUND &&
+           sock->GetLocalAddress().port() != 0);
+      if (already_bound) {
+        {
+          std::lock_guard<std::mutex> lock(bind_state->mutex);
+          bind_state->bound_addr = sock->GetLocalAddress();
+          bind_state->bind_ok = true;
+          bind_state->assigned_id = id;
+        }
+        entry->socket = std::move(sock);
+        {
+          std::lock_guard<std::mutex> lock(mutex_);
+          sockets_[id] = std::move(entry);
+        }
+        bind_state->done.Signal();
+        return;
+      }
+
+      // Async Mojo P2PSocketManager::CreateSocket bind: wake immediately on
+      // either AddressReady (success) OR CloseEvent (asynchronous bind error).
+      sock->SubscribeAddressReady(
+          raw_entry, [id, bind_state](webrtc::AsyncPacketSocket* /*s*/,
+                                      const webrtc::SocketAddress& a) {
+            {
+              std::lock_guard<std::mutex> lock(bind_state->mutex);
+              bind_state->bound_addr = a;
+              bind_state->bind_ok = (a.port() != 0);
+              bind_state->assigned_id = id;
+            }
+            bind_state->done.Signal();
+          });
+      sock->SubscribeCloseEvent(
+          raw_entry, [bind_state](webrtc::AsyncPacketSocket* /*s*/, int /*err*/) {
+            bind_state->done.Signal();
+          });
+
+      entry->socket = std::move(sock);
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        sockets_[id] = std::move(entry);
+      }
+      {
+        std::lock_guard<std::mutex> lock(bind_state->mutex);
+        bind_state->assigned_id = id;
+      }
+    };
+
+    if (network_thread_->IsCurrent()) {
+      do_bind();
+    } else {
+      network_thread_->PostTask(std::move(do_bind));
+      bind_state->done.TimedWait(base::Seconds(2));
+    }
+
+    bool bind_ok = false;
+    int64_t assigned_id = -1;
+    webrtc::SocketAddress bound_addr;
+    {
+      std::lock_guard<std::mutex> lock(bind_state->mutex);
+      bind_ok = bind_state->bind_ok;
+      assigned_id = bind_state->assigned_id;
+      bound_addr = bind_state->bound_addr;
+    }
+
+    if (!bind_ok || assigned_id < 0) {
+      if (assigned_id >= 0) {
+        UdpClose(assigned_id);
+      }
+      return -1;
+    }
+
+    const std::string bound_ip = bound_addr.ipaddr().ToString();
+    const size_t copy_len =
+        std::min(bound_ip.size(), out_bound_ip_cap - 1);
+    std::memcpy(out_bound_ip, bound_ip.data(), copy_len);
+    out_bound_ip[copy_len] = '\0';
+    *out_bound_port = bound_addr.port();
+    return assigned_id;
+  }
+
+  int32_t UdpSendTo(int64_t socket_id,
+                    const char* dst_ip,
+                    uint16_t dst_port,
+                    const uint8_t* data,
+                    size_t len,
+                    uint8_t traffic_class) {
+    if (!network_thread_ || !dst_ip || (len > 0 && !data)) {
+      return -1;
+    }
+    std::string ip_copy(dst_ip);
+    std::vector<uint8_t> buf;
+    if (len > 0) {
+      buf.assign(data, data + len);
+    }
+    auto send_task = [this, socket_id, ip_copy = std::move(ip_copy), dst_port,
+                      buf = std::move(buf), traffic_class]() {
+      webrtc::AsyncPacketSocket* sock = nullptr;
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto it = sockets_.find(socket_id);
+        if (it != sockets_.end() && it->second &&
+            !it->second->closed.load(std::memory_order_acquire)) {
+          sock = it->second->socket.get();
+        }
+      }
+      if (!sock) {
+        return;
+      }
+      webrtc::SocketAddress dst(ip_copy, dst_port);
+      webrtc::AsyncSocketPacketOptions opts;
+      const uint8_t dscp = traffic_class >> 2;
+      if (dscp != 0) {
+        opts.dscp = static_cast<webrtc::DiffServCodePoint>(dscp);
+      }
+      opts.ect_1 = ((traffic_class & 0x03) == 0x01);
+      sock->SendTo(buf.data(), buf.size(), dst, opts);
+    };
+    if (network_thread_->IsCurrent()) {
+      send_task();
+    } else {
+      network_thread_->PostTask(std::move(send_task));
+    }
+    return static_cast<int32_t>(len);
+  }
+
+  void UdpClose(int64_t socket_id) {
+    if (!network_thread_) {
+      return;
+    }
+    auto close_one = [this, socket_id]() {
+      std::unique_ptr<SocketEntry> entry;
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto it = sockets_.find(socket_id);
+        if (it != sockets_.end()) {
+          entry = std::move(it->second);
+          sockets_.erase(it);
+        }
+      }
+      if (entry) {
+        entry->closed.store(true, std::memory_order_release);
+        if (entry->socket) {
+          entry->socket->DeregisterReceivedPacketCallback();
+          entry->socket->UnsubscribeAddressReady(entry.get());
+          entry->socket->UnsubscribeCloseEvent(entry.get());
+          entry->socket->Close();
+        }
+      }
+    };
+    if (network_thread_->IsCurrent()) {
+      close_one();
+    } else {
+      base::WaitableEvent done;
+      network_thread_->PostTask([&]() {
+        close_one();
+        done.Signal();
+      });
+      done.TimedWait(base::Seconds(2));
+    }
+  }
+
+  int32_t GetInterfaces(RtciCrInterfaceCallback on_iface, void* rust_ctx) {
+    if (!network_thread_ || !network_manager_ || !on_iface) {
+      return 0;
+    }
+    struct IfaceInfo {
+      std::string name;
+      std::string ip;
+      int32_t prefix_len;
+    };
+    std::vector<IfaceInfo> results;
+    auto collect = [&]() {
+      const auto nets = network_manager_->GetNetworks();
+      for (const webrtc::Network* net : nets) {
+        if (!net) {
+          continue;
+        }
+        const webrtc::IPAddress ip = net->GetBestIP();
+        if (ip.IsNil()) {
+          continue;
+        }
+        const std::string ip_str = ip.ToString();
+        if (ip_str.empty() || ip_str == "0.0.0.0" || ip_str == "::" ||
+            ip_str.rfind("fe80:", 0) == 0 || ip_str.rfind("FE80:", 0) == 0) {
+          continue;
+        }
+        results.push_back(IfaceInfo{
+            net->name(), ip_str,
+            static_cast<int32_t>(net->prefix_length())});
+      }
+    };
+    // Wait briefly (up to 150ms) if IpcNetworkManager hasn't received its
+    // initial Mojo network list from the browser yet, preventing split-brain
+    // where pc1 falls back to 127.0.0.1 while pc2 gets LAN IPs 2ms later.
+    for (int attempt = 0; attempt < 15; ++attempt) {
+      results.clear();
+      if (network_thread_->IsCurrent()) {
+        collect();
+        break;
+      }
+      base::WaitableEvent done;
+      network_thread_->PostTask([&]() {
+        collect();
+        done.Signal();
+      });
+      done.TimedWait(base::Seconds(1));
+      if (!results.empty()) {
+        break;
+      }
+      base::PlatformThread::Sleep(base::Milliseconds(10));
+    }
+    for (const auto& iface : results) {
+      on_iface(rust_ctx, iface.name.c_str(), iface.ip.c_str(),
+               iface.prefix_len);
+    }
+    return static_cast<int32_t>(results.size());
+  }
+
+  int32_t ResolveHost(const char* host,
+                      uint16_t port,
+                      RtciCrResolveCallback on_addr,
+                      void* rust_ctx) {
+    if (!network_thread_ || !socket_factory_ || !host || !on_addr) {
+      return -1;
+    }
+    const std::string host_str(host);
+    std::vector<std::string> resolved_ips;
+    auto done = std::make_shared<base::WaitableEvent>();
+    auto resolver_holder =
+        std::make_shared<std::unique_ptr<webrtc::AsyncDnsResolverInterface>>();
+
+    auto do_resolve = [&, done, resolver_holder]() {
+      *resolver_holder = socket_factory_->CreateAsyncDnsResolver();
+      if (!*resolver_holder) {
+        done->Signal();
+        return;
+      }
+      webrtc::SocketAddress query(host_str, port);
+      (*resolver_holder)->Start(query, [&, done, resolver_holder]() {
+        if (*resolver_holder) {
+          webrtc::SocketAddress out;
+          if ((*resolver_holder)->result().GetResolvedAddress(AF_INET, &out)) {
+            resolved_ips.push_back(out.ipaddr().ToString());
+          }
+          if ((*resolver_holder)->result().GetResolvedAddress(AF_INET6, &out)) {
+            resolved_ips.push_back(out.ipaddr().ToString());
+          }
+          resolver_holder->reset();
+        }
+        done->Signal();
+      });
+    };
+
+    if (network_thread_->IsCurrent()) {
+      do_resolve();
+    } else {
+      network_thread_->PostTask(std::move(do_resolve));
+      done->TimedWait(base::Seconds(3));
+    }
+
+    for (const auto& ip : resolved_ips) {
+      on_addr(rust_ctx, ip.c_str(), port);
+    }
+    return static_cast<int32_t>(resolved_ips.size());
+  }
+
+  static int64_t StaticUdpBind(void* broker_ud,
+                               const char* local_ip,
+                               uint16_t local_port,
+                               RtciCrUdpRecvCallback on_recv,
+                               void* rust_socket_ctx,
+                               char* out_bound_ip,
+                               size_t out_bound_ip_cap,
+                               uint16_t* out_bound_port) {
+    auto* self = static_cast<RtciChromiumSocketBroker*>(broker_ud);
+    return self ? self->UdpBind(local_ip, local_port, on_recv, rust_socket_ctx,
+                                out_bound_ip, out_bound_ip_cap, out_bound_port)
+                : -1;
+  }
+
+  static int32_t StaticUdpSendTo(void* broker_ud,
+                                 int64_t socket_id,
+                                 const char* dst_ip,
+                                 uint16_t dst_port,
+                                 const uint8_t* data,
+                                 size_t len,
+                                 uint8_t traffic_class) {
+    auto* self = static_cast<RtciChromiumSocketBroker*>(broker_ud);
+    return self ? self->UdpSendTo(socket_id, dst_ip, dst_port, data, len,
+                                  traffic_class)
+                : -1;
+  }
+
+  static void StaticUdpClose(void* broker_ud, int64_t socket_id) {
+    auto* self = static_cast<RtciChromiumSocketBroker*>(broker_ud);
+    if (self) {
+      self->UdpClose(socket_id);
+    }
+  }
+
+  static int32_t StaticGetInterfaces(void* broker_ud,
+                                     RtciCrInterfaceCallback on_iface,
+                                     void* rust_ctx) {
+    auto* self = static_cast<RtciChromiumSocketBroker*>(broker_ud);
+    return self ? self->GetInterfaces(on_iface, rust_ctx) : -1;
+  }
+
+  static int32_t StaticResolveHost(void* broker_ud,
+                                   const char* host,
+                                   uint16_t port,
+                                   RtciCrResolveCallback on_addr,
+                                   void* rust_ctx) {
+    auto* self = static_cast<RtciChromiumSocketBroker*>(broker_ud);
+    return self ? self->ResolveHost(host, port, on_addr, rust_ctx) : -1;
+  }
+
+  webrtc::Thread* const network_thread_;
+  webrtc::PacketSocketFactory* const socket_factory_;
+  webrtc::NetworkManager* const network_manager_;
+  webrtc::Environment env_;
+
+  std::mutex mutex_;
+  std::atomic<int64_t> next_socket_id_{1};
+  std::unordered_map<int64_t, std::unique_ptr<SocketEntry>> sockets_;
 };
 
 // ============================================================================
@@ -936,22 +1446,655 @@ class RtciVideoTrack : public webrtc::VideoTrackInterface {
   explicit RtciVideoTrack(std::string id) : id_(std::move(id)) {}
   std::string kind() const override { return kVideoKind; }
   std::string id() const override { return id_; }
-  bool enabled() const override { return enabled_; }
+  bool enabled() const override { return enabled_.load(std::memory_order_acquire); }
   bool set_enabled(bool enable) override {
-    enabled_ = enable;
+    enabled_.store(enable, std::memory_order_release);
     return true;
   }
-  TrackState state() const override { return state_; }
+  TrackState state() const override { return state_.load(std::memory_order_acquire); }
   void RegisterObserver(webrtc::ObserverInterface* /*observer*/) override {}
   void UnregisterObserver(webrtc::ObserverInterface* /*observer*/) override {}
   webrtc::VideoTrackSourceInterface* GetSource() const override {
     return nullptr;
   }
 
+  void AddOrUpdateSink(webrtc::VideoSinkInterface<webrtc::VideoFrame>* sink,
+                       const webrtc::VideoSinkWants& /*wants*/) override {
+    if (!sink) {
+      return;
+    }
+    std::lock_guard<std::mutex> lock(sink_mutex_);
+    if (std::find(sinks_.begin(), sinks_.end(), sink) == sinks_.end()) {
+      sinks_.push_back(sink);
+    }
+  }
+
+  void RemoveSink(
+      webrtc::VideoSinkInterface<webrtc::VideoFrame>* sink) override {
+    if (!sink) {
+      return;
+    }
+    std::lock_guard<std::mutex> lock(sink_mutex_);
+    sinks_.erase(std::remove(sinks_.begin(), sinks_.end(), sink), sinks_.end());
+  }
+
+  void DeliverFrame(const webrtc::VideoFrame& frame) {
+    if (!enabled_.load(std::memory_order_acquire)) {
+      return;
+    }
+    std::lock_guard<std::mutex> lock(sink_mutex_);
+    for (auto* sink : sinks_) {
+      sink->OnFrame(frame);
+    }
+  }
+
+  void SetEnded() { state_.store(kEnded, std::memory_order_release); }
+
  private:
   std::string id_;
-  bool enabled_ = true;
-  TrackState state_ = kLive;
+  std::atomic<bool> enabled_{true};
+  std::atomic<TrackState> state_{kLive};
+  std::mutex sink_mutex_;
+  std::vector<webrtc::VideoSinkInterface<webrtc::VideoFrame>*> sinks_;
+};
+
+// ============================================================================
+// Video Send Pipeline: Blink VideoFrame -> VP8 VideoEncoder -> RFC 7741 RTP -> rtci
+// ============================================================================
+
+class RtciVideoSendPipeline
+    : public webrtc::VideoSinkInterface<webrtc::VideoFrame>,
+      public webrtc::EncodedImageCallback {
+ public:
+  RtciVideoSendPipeline(
+      std::shared_ptr<SharedBridgeHandle> bridge,
+      uint32_t transceiver_id,
+      std::shared_ptr<webrtc::VideoEncoderFactory> encoder_factory,
+      webrtc::Environment env)
+      : bridge_(std::move(bridge)),
+        transceiver_id_(transceiver_id),
+        encoder_factory_(std::move(encoder_factory)),
+        env_(std::move(env)),
+        encode_runner_(base::ThreadPool::CreateSequencedTaskRunner(
+            {base::MayBlock(), base::TaskPriority::USER_VISIBLE})) {}
+
+  ~RtciVideoSendPipeline() override { Stop(); }
+
+  void Stop() {
+    if (stopped_.exchange(true, std::memory_order_acq_rel)) {
+      return;
+    }
+    base::WaitableEvent done;
+    encode_runner_->PostTask(
+        FROM_HERE,
+        base::BindOnce(
+            [](RtciVideoSendPipeline* self, base::WaitableEvent* ev) {
+              if (self->encoder_) {
+                self->encoder_->RegisterEncodeCompleteCallback(nullptr);
+                self->encoder_->Release();
+                self->encoder_.reset();
+              }
+              ev->Signal();
+            },
+            base::Unretained(this), base::Unretained(&done)));
+    done.TimedWait(base::Seconds(2));
+  }
+
+  void RequestKeyFrame() {
+    keyframe_requested_.store(true, std::memory_order_release);
+  }
+
+  void FlushStats() {
+    const uint32_t ssrc = ssrc_.load(std::memory_order_acquire);
+    const uint32_t frames = frames_encoded_.load(std::memory_order_acquire);
+    if (ssrc == 0 || frames == 0) {
+      return;
+    }
+    const uint32_t keyframes =
+        key_frames_encoded_.load(std::memory_order_acquire);
+    const uint32_t w = frame_width_.load(std::memory_order_acquire);
+    const uint32_t h = frame_height_.load(std::memory_order_acquire);
+    const double fps = ComputeFps();
+    const double enc_sec =
+        static_cast<double>(total_encode_us_.load(std::memory_order_acquire)) /
+        1e6;
+    std::lock_guard<std::mutex> lock(bridge_->mutex);
+    if (bridge_->pc && !bridge_->closed) {
+      rtci_cr_pc_update_encoder_stats(bridge_->pc, ssrc, frames, keyframes, w,
+                                      h, fps, enc_sec);
+    }
+  }
+
+  // webrtc::VideoSinkInterface<webrtc::VideoFrame>:
+  void OnFrame(const webrtc::VideoFrame& frame) override {
+    if (stopped_.load(std::memory_order_acquire) ||
+        !bridge_->connected.load(std::memory_order_acquire)) {
+      return;
+    }
+    if (in_flight_.exchange(true, std::memory_order_acq_rel)) {
+      return;  // Drop frame while encoder is busy to avoid backlog.
+    }
+    encode_runner_->PostTask(
+        FROM_HERE,
+        base::BindOnce(&RtciVideoSendPipeline::EncodeFrameOnWorker,
+                       base::Unretained(this), frame));
+  }
+
+  // webrtc::EncodedImageCallback:
+  Result OnEncodedImage(
+      const webrtc::EncodedImage& encoded_image,
+      const webrtc::CodecSpecificInfo* /*codec_specific_info*/) override {
+    if (stopped_.load(std::memory_order_acquire) ||
+        !encoded_image.data() || encoded_image.size() == 0) {
+      return Result(Result::OK);
+    }
+
+    uint32_t ssrc = ssrc_.load(std::memory_order_acquire);
+    if (ssrc == 0) {
+      std::lock_guard<std::mutex> lock(bridge_->mutex);
+      if (bridge_->pc && !bridge_->closed) {
+        ssrc = rtci_cr_pc_transceiver_ssrc(bridge_->pc, transceiver_id_);
+        if (ssrc != 0) {
+          ssrc_.store(ssrc, std::memory_order_release);
+        }
+      }
+    }
+
+    constexpr size_t kMaxPayloadBytes = 1150;
+    constexpr uint8_t kVp8PayloadType = 96;
+    const uint8_t* payload = encoded_image.data();
+    const size_t total = encoded_image.size();
+    const uint32_t rtp_ts = encoded_image.RtpTimestamp();
+
+    size_t offset = 0;
+    bool first = true;
+    while (offset < total) {
+      const size_t chunk = std::min(kMaxPayloadBytes, total - offset);
+      const bool last = (offset + chunk >= total);
+      const uint16_t seq = seq_num_++;
+
+      std::vector<uint8_t> pkt(12 + 1 + chunk);
+      pkt[0] = 0x80;  // V=2, P=0, X=0, CC=0
+      pkt[1] = static_cast<uint8_t>((last ? 0x80u : 0x00u) | kVp8PayloadType);
+      pkt[2] = static_cast<uint8_t>((seq >> 8) & 0xFF);
+      pkt[3] = static_cast<uint8_t>(seq & 0xFF);
+      pkt[4] = static_cast<uint8_t>((rtp_ts >> 24) & 0xFF);
+      pkt[5] = static_cast<uint8_t>((rtp_ts >> 16) & 0xFF);
+      pkt[6] = static_cast<uint8_t>((rtp_ts >> 8) & 0xFF);
+      pkt[7] = static_cast<uint8_t>(rtp_ts & 0xFF);
+      pkt[8] = static_cast<uint8_t>((ssrc >> 24) & 0xFF);
+      pkt[9] = static_cast<uint8_t>((ssrc >> 16) & 0xFF);
+      pkt[10] = static_cast<uint8_t>((ssrc >> 8) & 0xFF);
+      pkt[11] = static_cast<uint8_t>(ssrc & 0xFF);
+      pkt[12] = first ? 0x10u : 0x00u;  // RFC 7741 VP8 descriptor: S=1 on first
+      std::memcpy(pkt.data() + 13, payload + offset, chunk);
+
+      {
+        std::lock_guard<std::mutex> lock(bridge_->mutex);
+        if (bridge_->pc && !bridge_->closed) {
+          rtci_cr_pc_write_rtp(bridge_->pc, transceiver_id_, pkt.data(),
+                               pkt.size());
+        }
+      }
+
+      offset += chunk;
+      first = false;
+    }
+
+    const uint32_t count =
+        frames_encoded_.fetch_add(1, std::memory_order_acq_rel) + 1;
+    if (encoded_image._frameType == webrtc::VideoFrameType::kVideoFrameKey) {
+      key_frames_encoded_.fetch_add(1, std::memory_order_relaxed);
+    }
+    frame_width_.store(encoded_image._encodedWidth, std::memory_order_relaxed);
+    frame_height_.store(encoded_image._encodedHeight,
+                        std::memory_order_relaxed);
+    RecordFrameTime(webrtc::TimeMicros());
+    if (count == 1 || (count % 15) == 0) {
+      FlushStats();
+    }
+    return Result(Result::OK);
+  }
+
+  void OnFrameDropped(uint32_t /*rtp_timestamp*/,
+                      int /*spatial_id*/,
+                      bool /*is_end_of_temporal_unit*/) override {}
+
+ private:
+  void RecordFrameTime(int64_t now_us) {
+    std::lock_guard<std::mutex> lock(fps_mutex_);
+    frame_times_us_.push_back(now_us);
+    while (!frame_times_us_.empty() &&
+           (now_us - frame_times_us_.front()) > 1000000) {
+      frame_times_us_.pop_front();
+    }
+  }
+
+  double ComputeFps() const {
+    const int64_t now_us = webrtc::TimeMicros();
+    std::lock_guard<std::mutex> lock(fps_mutex_);
+    size_t recent = 0;
+    for (int64_t t : frame_times_us_) {
+      if ((now_us - t) <= 1000000) {
+        recent++;
+      }
+    }
+    return static_cast<double>(recent);
+  }
+
+  void EncodeFrameOnWorker(webrtc::VideoFrame frame) {
+    struct ResetInFlight {
+      std::atomic<bool>& flag;
+      ~ResetInFlight() { flag.store(false, std::memory_order_release); }
+    } reset{in_flight_};
+
+    if (stopped_.load(std::memory_order_acquire) || !encoder_factory_) {
+      return;
+    }
+    auto buf = frame.video_frame_buffer();
+    if (!buf) {
+      return;
+    }
+    webrtc::scoped_refptr<webrtc::I420BufferInterface> i420 = buf->ToI420();
+    if (!i420) {
+      return;
+    }
+
+    const int width = i420->width();
+    const int height = i420->height();
+    if (width <= 0 || height <= 0) {
+      return;
+    }
+
+    if (!encoder_ || configured_width_ != width ||
+        configured_height_ != height) {
+      if (encoder_) {
+        encoder_->RegisterEncodeCompleteCallback(nullptr);
+        encoder_->Release();
+        encoder_.reset();
+      }
+      encoder_ =
+          encoder_factory_->Create(env_, webrtc::SdpVideoFormat::VP8());
+      if (!encoder_) {
+        return;
+      }
+      webrtc::VideoCodec codec{};
+      codec.codecType = webrtc::kVideoCodecVP8;
+      codec.width = static_cast<uint16_t>(width);
+      codec.height = static_cast<uint16_t>(height);
+      codec.startBitrate = 800;
+      codec.maxBitrate = 2000;
+      codec.minBitrate = 100;
+      codec.maxFramerate = 30;
+      codec.numberOfSimulcastStreams = 0;
+      codec.mode = webrtc::VideoCodecMode::kRealtimeVideo;
+      *codec.VP8() = webrtc::VideoEncoder::GetDefaultVp8Settings();
+
+      webrtc::VideoEncoder::Settings settings(/*number_of_cores=*/2,
+                                              /*max_payload_size=*/1150);
+      if (encoder_->InitEncode(&codec, settings) != 0) {
+        encoder_.reset();
+        return;
+      }
+      encoder_->RegisterEncodeCompleteCallback(this);
+
+      webrtc::VideoBitrateAllocation alloc;
+      alloc.SetBitrate(0, 0, 1000000);  // 1 Mbps target
+      encoder_->SetRates(
+          webrtc::VideoEncoder::RateControlParameters(alloc, 30.0));
+      configured_width_ = width;
+      configured_height_ = height;
+      keyframe_requested_.store(true, std::memory_order_release);
+    }
+
+    const int64_t now_us = webrtc::TimeMicros();
+    if (first_frame_us_ == 0) {
+      first_frame_us_ = now_us;
+    }
+    const uint32_t rtp_ts = static_cast<uint32_t>(
+        ((now_us - first_frame_us_) * 90) / 1000);
+
+    webrtc::VideoFrame encode_frame =
+        webrtc::VideoFrame::Builder()
+            .set_video_frame_buffer(i420)
+            .set_timestamp_rtp(rtp_ts)
+            .set_timestamp_us(now_us)
+            .set_rotation(frame.rotation())
+            .build();
+
+    const uint32_t encoded_so_far =
+        frames_encoded_.load(std::memory_order_relaxed);
+    const bool want_key =
+        keyframe_requested_.exchange(false, std::memory_order_acq_rel) ||
+        encoded_so_far == 0 || (encoded_so_far % 60) == 0;
+    std::vector<webrtc::VideoFrameType> types = {
+        want_key ? webrtc::VideoFrameType::kVideoFrameKey
+                 : webrtc::VideoFrameType::kVideoFrameDelta};
+
+    const int64_t t0 = webrtc::TimeMicros();
+    encoder_->Encode(encode_frame, &types);
+    total_encode_us_.fetch_add(webrtc::TimeMicros() - t0,
+                               std::memory_order_relaxed);
+  }
+
+  std::shared_ptr<SharedBridgeHandle> bridge_;
+  const uint32_t transceiver_id_;
+  std::shared_ptr<webrtc::VideoEncoderFactory> encoder_factory_;
+  webrtc::Environment env_;
+  scoped_refptr<base::SequencedTaskRunner> encode_runner_;
+
+  std::unique_ptr<webrtc::VideoEncoder> encoder_;
+  int configured_width_ = 0;
+  int configured_height_ = 0;
+  int64_t first_frame_us_ = 0;
+  uint16_t seq_num_ = 1;
+
+  std::atomic<bool> stopped_{false};
+  std::atomic<bool> in_flight_{false};
+  std::atomic<bool> keyframe_requested_{true};
+  std::atomic<uint32_t> ssrc_{0};
+  std::atomic<uint32_t> frames_encoded_{0};
+  std::atomic<uint32_t> key_frames_encoded_{0};
+  std::atomic<uint32_t> frame_width_{0};
+  std::atomic<uint32_t> frame_height_{0};
+  std::atomic<int64_t> total_encode_us_{0};
+
+  mutable std::mutex fps_mutex_;
+  std::deque<int64_t> frame_times_us_;
+};
+
+// ============================================================================
+// Video Receive Pipeline: rtci RTP -> RFC 7741 VP8 Depacketizer -> VideoDecoder -> RtciVideoTrack
+// ============================================================================
+
+class RtciVideoReceivePipeline : public webrtc::DecodedImageCallback {
+ public:
+  RtciVideoReceivePipeline(
+      std::shared_ptr<SharedBridgeHandle> bridge,
+      webrtc::scoped_refptr<RtciVideoTrack> target_track,
+      std::shared_ptr<webrtc::VideoDecoderFactory> decoder_factory,
+      webrtc::Environment env)
+      : bridge_(std::move(bridge)),
+        target_track_(std::move(target_track)),
+        decoder_factory_(std::move(decoder_factory)),
+        env_(std::move(env)),
+        decode_runner_(base::ThreadPool::CreateSequencedTaskRunner(
+            {base::MayBlock(), base::TaskPriority::USER_VISIBLE})) {}
+
+  ~RtciVideoReceivePipeline() override { Stop(); }
+
+  void Stop() {
+    if (stopped_.exchange(true, std::memory_order_acq_rel)) {
+      return;
+    }
+    base::WaitableEvent done;
+    decode_runner_->PostTask(
+        FROM_HERE,
+        base::BindOnce(
+            [](RtciVideoReceivePipeline* self, base::WaitableEvent* ev) {
+              if (self->decoder_) {
+                self->decoder_->RegisterDecodeCompleteCallback(nullptr);
+                self->decoder_->Release();
+                self->decoder_.reset();
+              }
+              ev->Signal();
+            },
+            base::Unretained(this), base::Unretained(&done)));
+    done.TimedWait(base::Seconds(2));
+  }
+
+  void OnRtpPacket(uint32_t ssrc, std::vector<uint8_t> pkt) {
+    if (stopped_.load(std::memory_order_acquire) || pkt.size() < 13) {
+      return;
+    }
+    decode_runner_->PostTask(
+        FROM_HERE,
+        base::BindOnce(&RtciVideoReceivePipeline::ProcessRtpOnWorker,
+                       base::Unretained(this), ssrc, std::move(pkt)));
+  }
+
+  void FlushStats() {
+    const uint32_t ssrc = ssrc_.load(std::memory_order_acquire);
+    const uint32_t decoded = frames_decoded_.load(std::memory_order_acquire);
+    const uint32_t received = frames_received_.load(std::memory_order_acquire);
+    if (ssrc == 0 || (decoded == 0 && received == 0)) {
+      return;
+    }
+    const uint32_t keyframes =
+        key_frames_decoded_.load(std::memory_order_acquire);
+    const uint32_t w = frame_width_.load(std::memory_order_acquire);
+    const uint32_t h = frame_height_.load(std::memory_order_acquire);
+    const double fps = ComputeFps();
+    const double dec_sec =
+        static_cast<double>(total_decode_us_.load(std::memory_order_acquire)) /
+        1e6;
+    std::lock_guard<std::mutex> lock(bridge_->mutex);
+    if (bridge_->pc && !bridge_->closed) {
+      rtci_cr_pc_update_decoder_stats(bridge_->pc, ssrc, received, decoded,
+                                      keyframes, w, h, fps, dec_sec);
+    }
+  }
+
+  // webrtc::DecodedImageCallback:
+  int32_t Decoded(webrtc::VideoFrame& decoded_image) override {
+    if (stopped_.load(std::memory_order_acquire)) {
+      return 0;
+    }
+    const int64_t now_us = webrtc::TimeMicros();
+    decoded_image.set_timestamp_us(now_us);
+    const uint32_t count =
+        frames_decoded_.fetch_add(1, std::memory_order_acq_rel) + 1;
+    frame_width_.store(static_cast<uint32_t>(decoded_image.width()),
+                       std::memory_order_relaxed);
+    frame_height_.store(static_cast<uint32_t>(decoded_image.height()),
+                        std::memory_order_relaxed);
+    RecordFrameTime(now_us);
+    if (target_track_) {
+      target_track_->DeliverFrame(decoded_image);
+    }
+    if (count == 1 || (count % 15) == 0) {
+      FlushStats();
+    }
+    return 0;
+  }
+
+ private:
+  void RecordFrameTime(int64_t now_us) {
+    std::lock_guard<std::mutex> lock(fps_mutex_);
+    frame_times_us_.push_back(now_us);
+    while (!frame_times_us_.empty() &&
+           (now_us - frame_times_us_.front()) > 1000000) {
+      frame_times_us_.pop_front();
+    }
+  }
+
+  double ComputeFps() const {
+    const int64_t now_us = webrtc::TimeMicros();
+    std::lock_guard<std::mutex> lock(fps_mutex_);
+    size_t recent = 0;
+    for (int64_t t : frame_times_us_) {
+      if ((now_us - t) <= 1000000) {
+        recent++;
+      }
+    }
+    return static_cast<double>(recent);
+  }
+
+  void ProcessRtpOnWorker(uint32_t ssrc, std::vector<uint8_t> pkt) {
+    if (stopped_.load(std::memory_order_acquire) || pkt.size() < 13) {
+      return;
+    }
+    if (ssrc != 0) {
+      ssrc_.store(ssrc, std::memory_order_release);
+    }
+
+    const uint8_t b0 = pkt[0];
+    if ((b0 >> 6) != 2) {
+      return;
+    }
+    const bool has_padding = (b0 & 0x20) != 0;
+    const bool has_ext = (b0 & 0x10) != 0;
+    const size_t cc = b0 & 0x0F;
+    const bool marker = (pkt[1] & 0x80) != 0;
+    const uint32_t rtp_ts = (static_cast<uint32_t>(pkt[4]) << 24) |
+                            (static_cast<uint32_t>(pkt[5]) << 16) |
+                            (static_cast<uint32_t>(pkt[6]) << 8) |
+                            static_cast<uint32_t>(pkt[7]);
+
+    size_t pos = 12 + cc * 4;
+    if (pos >= pkt.size()) {
+      return;
+    }
+    if (has_ext) {
+      if (pos + 4 > pkt.size()) {
+        return;
+      }
+      const size_t ext_words =
+          (static_cast<size_t>(pkt[pos + 2]) << 8) | pkt[pos + 3];
+      pos += 4 + ext_words * 4;
+      if (pos >= pkt.size()) {
+        return;
+      }
+    }
+
+    size_t end = pkt.size();
+    if (has_padding) {
+      const uint8_t pad = pkt.back();
+      if (pad == 0 || pad > end - pos) {
+        return;
+      }
+      end -= pad;
+    }
+    if (pos >= end) {
+      return;
+    }
+
+    // Parse RFC 7741 VP8 payload descriptor.
+    const uint8_t vp8_0 = pkt[pos++];
+    const bool vp8_x = (vp8_0 & 0x80) != 0;
+    const bool vp8_s = (vp8_0 & 0x10) != 0;
+    if (vp8_x) {
+      if (pos >= end) {
+        return;
+      }
+      const uint8_t vp8_ext = pkt[pos++];
+      const bool vp8_i = (vp8_ext & 0x80) != 0;
+      const bool vp8_l = (vp8_ext & 0x40) != 0;
+      const bool vp8_t = (vp8_ext & 0x20) != 0;
+      const bool vp8_k = (vp8_ext & 0x10) != 0;
+      if (vp8_i) {
+        if (pos >= end) {
+          return;
+        }
+        const bool m = (pkt[pos++] & 0x80) != 0;
+        if (m) {
+          if (pos >= end) {
+            return;
+          }
+          pos++;
+        }
+      }
+      if (vp8_l) {
+        if (pos >= end) {
+          return;
+        }
+        pos++;
+      }
+      if (vp8_t || vp8_k) {
+        if (pos >= end) {
+          return;
+        }
+        pos++;
+      }
+    }
+    if (pos >= end) {
+      return;
+    }
+
+    if (vp8_s || !have_frame_ || rtp_ts != current_ts_) {
+      frame_buf_.clear();
+      current_ts_ = rtp_ts;
+      have_frame_ = vp8_s;
+    }
+    if (!have_frame_) {
+      return;
+    }
+    frame_buf_.insert(frame_buf_.end(), pkt.begin() + pos, pkt.begin() + end);
+
+    if (!marker || frame_buf_.empty()) {
+      return;
+    }
+
+    // Complete VP8 frame assembled!
+    frames_received_.fetch_add(1, std::memory_order_relaxed);
+    const bool is_key = (frame_buf_[0] & 0x01) == 0;
+    if (!got_keyframe_) {
+      if (!is_key) {
+        frame_buf_.clear();
+        have_frame_ = false;
+        return;
+      }
+      got_keyframe_ = true;
+    }
+    if (is_key) {
+      key_frames_decoded_.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    if (!decoder_ && decoder_factory_) {
+      decoder_ =
+          decoder_factory_->Create(env_, webrtc::SdpVideoFormat::VP8());
+      if (decoder_) {
+        webrtc::VideoDecoder::Settings settings;
+        settings.set_codec_type(webrtc::kVideoCodecVP8);
+        settings.set_number_of_cores(2);
+        if (!decoder_->Configure(settings)) {
+          decoder_.reset();
+        } else {
+          decoder_->RegisterDecodeCompleteCallback(this);
+        }
+      }
+    }
+
+    if (decoder_) {
+      webrtc::EncodedImage encoded;
+      encoded.SetEncodedData(webrtc::EncodedImageBuffer::Create(
+          frame_buf_.data(), frame_buf_.size()));
+      encoded.SetRtpTimestamp(current_ts_);
+      encoded._frameType = is_key ? webrtc::VideoFrameType::kVideoFrameKey
+                                  : webrtc::VideoFrameType::kVideoFrameDelta;
+      const int64_t t0 = webrtc::TimeMicros();
+      decoder_->Decode(encoded, webrtc::TimeMillis());
+      total_decode_us_.fetch_add(webrtc::TimeMicros() - t0,
+                                 std::memory_order_relaxed);
+    }
+
+    frame_buf_.clear();
+    have_frame_ = false;
+  }
+
+  std::shared_ptr<SharedBridgeHandle> bridge_;
+  webrtc::scoped_refptr<RtciVideoTrack> target_track_;
+  std::shared_ptr<webrtc::VideoDecoderFactory> decoder_factory_;
+  webrtc::Environment env_;
+  scoped_refptr<base::SequencedTaskRunner> decode_runner_;
+
+  std::unique_ptr<webrtc::VideoDecoder> decoder_;
+  std::vector<uint8_t> frame_buf_;
+  uint32_t current_ts_ = 0;
+  bool have_frame_ = false;
+  bool got_keyframe_ = false;
+
+  std::atomic<bool> stopped_{false};
+  std::atomic<uint32_t> ssrc_{0};
+  std::atomic<uint32_t> frames_received_{0};
+  std::atomic<uint32_t> frames_decoded_{0};
+  std::atomic<uint32_t> key_frames_decoded_{0};
+  std::atomic<uint32_t> frame_width_{0};
+  std::atomic<uint32_t> frame_height_{0};
+  std::atomic<int64_t> total_decode_us_{0};
+
+  mutable std::mutex fps_mutex_;
+  std::deque<int64_t> frame_times_us_;
 };
 
 class RtciRtpSender : public webrtc::RtpSenderInterface {
@@ -961,21 +2104,83 @@ class RtciRtpSender : public webrtc::RtpSenderInterface {
       std::string id,
       webrtc::scoped_refptr<webrtc::MediaStreamTrackInterface> track,
       std::vector<std::string> stream_ids,
-      std::vector<webrtc::RtpEncodingParameters> init_send_encodings)
+      std::vector<webrtc::RtpEncodingParameters> init_send_encodings,
+      std::shared_ptr<SharedBridgeHandle> bridge,
+      uint32_t rtci_transceiver_id,
+      std::shared_ptr<webrtc::VideoEncoderFactory> encoder_factory,
+      webrtc::Environment env)
       : media_type_(media_type),
         id_(std::move(id)),
-        track_(std::move(track)),
         stream_ids_(std::move(stream_ids)),
-        init_send_encodings_(std::move(init_send_encodings)) {
+        init_send_encodings_(std::move(init_send_encodings)),
+        bridge_(std::move(bridge)),
+        rtci_transceiver_id_(rtci_transceiver_id),
+        encoder_factory_(std::move(encoder_factory)),
+        env_(std::move(env)) {
     parameters_.encodings = init_send_encodings_;
     if (parameters_.encodings.empty()) {
       parameters_.encodings.emplace_back();
     }
+    if (track) {
+      AttachTrackLocked(std::move(track));
+    }
+  }
+
+  ~RtciRtpSender() override { DetachAndStop(); }
+
+  void DetachAndStop() {
+    webrtc::scoped_refptr<webrtc::MediaStreamTrackInterface> old_track;
+    std::unique_ptr<RtciVideoSendPipeline> old_pipeline;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      old_track = std::move(track_);
+      old_pipeline = std::move(video_pipeline_);
+    }
+    if (old_track && old_pipeline &&
+        old_track->kind() == webrtc::MediaStreamTrackInterface::kVideoKind) {
+      static_cast<webrtc::VideoTrackInterface*>(old_track.get())
+          ->RemoveSink(old_pipeline.get());
+    }
+    if (old_pipeline) {
+      old_pipeline->Stop();
+    }
+  }
+
+  void RequestKeyFrame() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (video_pipeline_) {
+      video_pipeline_->RequestKeyFrame();
+    }
+  }
+
+  void FlushStats() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (video_pipeline_) {
+      video_pipeline_->FlushStats();
+    }
   }
 
   bool SetTrack(webrtc::MediaStreamTrackInterface* track) override {
-    std::lock_guard<std::mutex> lock(mutex_);
-    track_ = track;
+    webrtc::scoped_refptr<webrtc::MediaStreamTrackInterface> old_track;
+    std::unique_ptr<RtciVideoSendPipeline> old_pipeline;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      old_track = std::move(track_);
+      old_pipeline = std::move(video_pipeline_);
+    }
+    if (old_track && old_pipeline &&
+        old_track->kind() == webrtc::MediaStreamTrackInterface::kVideoKind) {
+      static_cast<webrtc::VideoTrackInterface*>(old_track.get())
+          ->RemoveSink(old_pipeline.get());
+    }
+    if (old_pipeline) {
+      old_pipeline->Stop();
+    }
+    if (track) {
+      std::lock_guard<std::mutex> lock(mutex_);
+      AttachTrackLocked(
+          webrtc::scoped_refptr<webrtc::MediaStreamTrackInterface>(track));
+    }
     return true;
   }
   webrtc::scoped_refptr<webrtc::MediaStreamTrackInterface> track()
@@ -987,7 +2192,13 @@ class RtciRtpSender : public webrtc::RtpSenderInterface {
       const override {
     return nullptr;
   }
-  uint32_t ssrc() const override { return 0; }
+  uint32_t ssrc() const override {
+    std::lock_guard<std::mutex> lock(bridge_->mutex);
+    if (bridge_->pc && !bridge_->closed) {
+      return rtci_cr_pc_transceiver_ssrc(bridge_->pc, rtci_transceiver_id_);
+    }
+    return 0;
+  }
   webrtc::MediaType media_type() const override { return media_type_; }
   std::string id() const override { return id_; }
   std::vector<std::string> stream_ids() const override {
@@ -1025,6 +2236,19 @@ class RtciRtpSender : public webrtc::RtpSenderInterface {
   }
 
  private:
+  void AttachTrackLocked(
+      webrtc::scoped_refptr<webrtc::MediaStreamTrackInterface> track) {
+    track_ = std::move(track);
+    if (track_ && media_type_ == webrtc::MediaType::VIDEO &&
+        track_->kind() == webrtc::MediaStreamTrackInterface::kVideoKind &&
+        encoder_factory_) {
+      video_pipeline_ = std::make_unique<RtciVideoSendPipeline>(
+          bridge_, rtci_transceiver_id_, encoder_factory_, env_);
+      static_cast<webrtc::VideoTrackInterface*>(track_.get())
+          ->AddOrUpdateSink(video_pipeline_.get(), webrtc::VideoSinkWants());
+    }
+  }
+
   const webrtc::MediaType media_type_;
   const std::string id_;
   mutable std::mutex mutex_;
@@ -1032,6 +2256,11 @@ class RtciRtpSender : public webrtc::RtpSenderInterface {
   std::vector<std::string> stream_ids_;
   std::vector<webrtc::RtpEncodingParameters> init_send_encodings_;
   webrtc::RtpParameters parameters_;
+  std::shared_ptr<SharedBridgeHandle> bridge_;
+  const uint32_t rtci_transceiver_id_;
+  std::shared_ptr<webrtc::VideoEncoderFactory> encoder_factory_;
+  webrtc::Environment env_;
+  std::unique_ptr<RtciVideoSendPipeline> video_pipeline_;
 };
 
 class RtciRtpReceiver : public webrtc::RtpReceiverInterface {
@@ -1039,15 +2268,30 @@ class RtciRtpReceiver : public webrtc::RtpReceiverInterface {
   RtciRtpReceiver(
       webrtc::MediaType media_type,
       std::string id,
-      webrtc::scoped_refptr<webrtc::MediaStreamTrackInterface> track)
-      : media_type_(media_type), id_(std::move(id)), track_(std::move(track)) {}
+      webrtc::scoped_refptr<webrtc::MediaStreamTrackInterface> track,
+      webrtc::scoped_refptr<RtciVideoTrack> video_track = nullptr)
+      : media_type_(media_type),
+        id_(std::move(id)),
+        track_(std::move(track)),
+        video_track_(std::move(video_track)) {}
 
   webrtc::scoped_refptr<webrtc::MediaStreamTrackInterface> track()
       const override {
     return track_;
   }
+  webrtc::scoped_refptr<RtciVideoTrack> rtci_video_track() const {
+    return video_track_;
+  }
   webrtc::MediaType media_type() const override { return media_type_; }
   std::string id() const override { return id_; }
+  std::vector<std::string> stream_ids() const override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return stream_ids_;
+  }
+  void SetStreamIds(std::vector<std::string> ids) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    stream_ids_ = std::move(ids);
+  }
   webrtc::RtpParameters GetParameters() const override { return {}; }
   void SetObserver(
       webrtc::RtpReceiverObserverInterface* /*observer*/) override {}
@@ -1058,6 +2302,9 @@ class RtciRtpReceiver : public webrtc::RtpReceiverInterface {
   const webrtc::MediaType media_type_;
   const std::string id_;
   webrtc::scoped_refptr<webrtc::MediaStreamTrackInterface> track_;
+  webrtc::scoped_refptr<RtciVideoTrack> video_track_;
+  mutable std::mutex mutex_;
+  std::vector<std::string> stream_ids_;
 };
 
 class RtciRtpTransceiver : public webrtc::RtpTransceiverInterface {
@@ -1075,6 +2322,19 @@ class RtciRtpTransceiver : public webrtc::RtpTransceiverInterface {
         direction_(direction) {}
 
   uint32_t rtci_id() const { return rtci_transceiver_id_; }
+  webrtc::scoped_refptr<RtciRtpSender> rtci_sender() const { return sender_; }
+  webrtc::scoped_refptr<RtciRtpReceiver> rtci_receiver() const {
+    return receiver_;
+  }
+
+  void SetMid(std::string mid) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    mid_ = std::move(mid);
+  }
+  void SetCurrentDirection(webrtc::RtpTransceiverDirection dir) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    current_direction_ = dir;
+  }
 
   webrtc::MediaType media_type() const override { return media_type_; }
   std::optional<std::string> mid() const override {
@@ -1173,19 +2433,25 @@ class RtciWebRtcPeerConnection : public webrtc::PeerConnectionInterface {
     webrtc::Thread* signaling_thread = nullptr;
   };
 
-  RtciWebRtcPeerConnection(
-      const RTCConfiguration& config,
-      webrtc::PeerConnectionObserver* observer,
-      webrtc::Thread* signaling_thread,
-      std::unique_ptr<webrtc::PeerConnectionTracerInterface> tracer)
+  RtciWebRtcPeerConnection(const RTCConfiguration& config,
+                           webrtc::PeerConnectionObserver* observer,
+                           RtciPeerConnectionDeps deps)
       : config_(config),
         observer_(observer),
-        signaling_thread_(signaling_thread),
-        tracer_(std::move(tracer)),
+        signaling_thread_(deps.signaling_thread),
+        env_(deps.env.has_value() ? std::move(*deps.env)
+                                  : webrtc::CreateEnvironment()),
+        video_encoder_factory_(std::move(deps.video_encoder_factory)),
+        video_decoder_factory_(std::move(deps.video_decoder_factory)),
+        tracer_(std::move(deps.tracer)),
         bridge_(std::make_shared<SharedBridgeHandle>()),
         cb_ctx_(std::make_shared<CallbackContext>()) {
     cb_ctx_->pc = this;
     cb_ctx_->signaling_thread = signaling_thread_;
+    if (deps.network_thread && deps.socket_factory) {
+      socket_broker_ = std::make_unique<RtciChromiumSocketBroker>(
+          deps.network_thread, deps.socket_factory, deps.network_manager, env_);
+    }
   }
 
   webrtc::RTCError Initialize() {
@@ -1198,8 +2464,15 @@ class RtciWebRtcPeerConnection : public webrtc::PeerConnectionInterface {
     const std::string config_json = SerializeConfigToJson(config_);
     const RtciCrCallbacks cbs = BuildCallbacks();
 
-    RtciCrPeerConnection* raw_pc = rtci_cr_pc_create(
-        factory, config_json.c_str(), &cbs, cb_ctx_.get());
+    RtciCrPeerConnection* raw_pc = nullptr;
+    if (socket_broker_) {
+      const RtciCrSocketOps sops = socket_broker_->BuildSocketOps();
+      raw_pc = rtci_cr_pc_create_ex(factory, config_json.c_str(), &cbs,
+                                    cb_ctx_.get(), &sops, socket_broker_.get());
+    } else {
+      raw_pc = rtci_cr_pc_create(factory, config_json.c_str(), &cbs,
+                                 cb_ctx_.get());
+    }
     if (!raw_pc) {
       return webrtc::RTCError(webrtc::RTCErrorType::INTERNAL_ERROR,
                               LastBridgeError("rtci_cr_pc_create failed"));
@@ -1349,6 +2622,7 @@ class RtciWebRtcPeerConnection : public webrtc::PeerConnectionInterface {
       return;
     }
     webrtc::scoped_refptr<webrtc::RTCStatsCollectorCallback> cb(callback);
+    FlushMediaStats();
     std::string stats_json = FetchStatsJson();
     auto report = ParseStatsReportFromJson(stats_json);
     if (signaling_thread_ && !signaling_thread_->IsCurrent()) {
@@ -1585,22 +2859,41 @@ class RtciWebRtcPeerConnection : public webrtc::PeerConnectionInterface {
       std::unique_ptr<webrtc::SessionDescriptionInterface> desc,
       webrtc::scoped_refptr<webrtc::SetLocalDescriptionObserverInterface>
           observer) override {
+    if (signaling_thread_ && !signaling_thread_->IsCurrent()) {
+      signaling_thread_->PostTask(
+          [self = webrtc::scoped_refptr<RtciWebRtcPeerConnection>(this),
+           desc = std::move(desc), observer = std::move(observer)]() mutable {
+            webrtc::RTCError err = self->ApplyLocalDescription(std::move(desc));
+            if (observer) {
+              observer->OnSetLocalDescriptionComplete(std::move(err));
+            }
+          });
+      return;
+    }
     webrtc::RTCError err = ApplyLocalDescription(std::move(desc));
     if (observer) {
-      if (signaling_thread_ && !signaling_thread_->IsCurrent()) {
-        signaling_thread_->PostTask(
-            [observer = std::move(observer), err = std::move(err)]() mutable {
-              observer->OnSetLocalDescriptionComplete(std::move(err));
-            });
-      } else {
-        observer->OnSetLocalDescriptionComplete(std::move(err));
-      }
+      observer->OnSetLocalDescriptionComplete(std::move(err));
     }
   }
 
   void SetLocalDescription(
       webrtc::scoped_refptr<webrtc::SetLocalDescriptionObserverInterface>
           observer) override {
+    if (signaling_thread_ && !signaling_thread_->IsCurrent()) {
+      signaling_thread_->PostTask(
+          [self = webrtc::scoped_refptr<RtciWebRtcPeerConnection>(this),
+           observer = std::move(observer)]() mutable {
+            std::unique_ptr<webrtc::SessionDescriptionInterface> desc;
+            webrtc::RTCError err = self->CreateImplicitLocalDescription(&desc);
+            if (err.ok()) {
+              err = self->ApplyLocalDescription(std::move(desc));
+            }
+            if (observer) {
+              observer->OnSetLocalDescriptionComplete(std::move(err));
+            }
+          });
+      return;
+    }
     // Implicit SetLocalDescription(): create offer or answer based on
     // current signaling state per W3C WebRTC 1.0.
     std::unique_ptr<webrtc::SessionDescriptionInterface> desc;
@@ -1609,53 +2902,73 @@ class RtciWebRtcPeerConnection : public webrtc::PeerConnectionInterface {
       err = ApplyLocalDescription(std::move(desc));
     }
     if (observer) {
-      if (signaling_thread_ && !signaling_thread_->IsCurrent()) {
-        signaling_thread_->PostTask(
-            [observer = std::move(observer), err = std::move(err)]() mutable {
-              observer->OnSetLocalDescriptionComplete(std::move(err));
-            });
-      } else {
-        observer->OnSetLocalDescriptionComplete(std::move(err));
-      }
+      observer->OnSetLocalDescriptionComplete(std::move(err));
     }
   }
 
   void SetLocalDescription(webrtc::SetSessionDescriptionObserver* observer,
                            webrtc::SessionDescriptionInterface* desc) override {
     std::unique_ptr<webrtc::SessionDescriptionInterface> owned(desc);
+    webrtc::scoped_refptr<webrtc::SetSessionDescriptionObserver> obs(observer);
+    if (signaling_thread_ && !signaling_thread_->IsCurrent()) {
+      signaling_thread_->PostTask(
+          [self = webrtc::scoped_refptr<RtciWebRtcPeerConnection>(this),
+           owned = std::move(owned), obs = std::move(obs)]() mutable {
+            webrtc::RTCError err =
+                self->ApplyLocalDescription(std::move(owned));
+            if (obs) {
+              if (err.ok()) {
+                obs->OnSuccess();
+              } else {
+                obs->OnFailure(std::move(err));
+              }
+            }
+          });
+      return;
+    }
     webrtc::RTCError err = ApplyLocalDescription(std::move(owned));
-    if (observer) {
-      webrtc::scoped_refptr<webrtc::SetSessionDescriptionObserver> obs(
-          observer);
-      PostToSignalingThread([obs = std::move(obs),
-                             err = std::move(err)]() mutable {
-        if (err.ok()) {
-          obs->OnSuccess();
-        } else {
-          obs->OnFailure(std::move(err));
-        }
-      });
+    if (obs) {
+      if (err.ok()) {
+        obs->OnSuccess();
+      } else {
+        obs->OnFailure(std::move(err));
+      }
     }
   }
 
   void SetLocalDescription(
       webrtc::SetSessionDescriptionObserver* observer) override {
+    webrtc::scoped_refptr<webrtc::SetSessionDescriptionObserver> obs(observer);
+    if (signaling_thread_ && !signaling_thread_->IsCurrent()) {
+      signaling_thread_->PostTask(
+          [self = webrtc::scoped_refptr<RtciWebRtcPeerConnection>(this),
+           obs = std::move(obs)]() mutable {
+            std::unique_ptr<webrtc::SessionDescriptionInterface> desc;
+            webrtc::RTCError err = self->CreateImplicitLocalDescription(&desc);
+            if (err.ok()) {
+              err = self->ApplyLocalDescription(std::move(desc));
+            }
+            if (obs) {
+              if (err.ok()) {
+                obs->OnSuccess();
+              } else {
+                obs->OnFailure(std::move(err));
+              }
+            }
+          });
+      return;
+    }
     std::unique_ptr<webrtc::SessionDescriptionInterface> desc;
     webrtc::RTCError err = CreateImplicitLocalDescription(&desc);
     if (err.ok()) {
       err = ApplyLocalDescription(std::move(desc));
     }
-    if (observer) {
-      webrtc::scoped_refptr<webrtc::SetSessionDescriptionObserver> obs(
-          observer);
-      PostToSignalingThread([obs = std::move(obs),
-                             err = std::move(err)]() mutable {
-        if (err.ok()) {
-          obs->OnSuccess();
-        } else {
-          obs->OnFailure(std::move(err));
-        }
-      });
+    if (obs) {
+      if (err.ok()) {
+        obs->OnSuccess();
+      } else {
+        obs->OnFailure(std::move(err));
+      }
     }
   }
 
@@ -1663,16 +2976,21 @@ class RtciWebRtcPeerConnection : public webrtc::PeerConnectionInterface {
       std::unique_ptr<webrtc::SessionDescriptionInterface> desc,
       webrtc::scoped_refptr<webrtc::SetRemoteDescriptionObserverInterface>
           observer) override {
+    if (signaling_thread_ && !signaling_thread_->IsCurrent()) {
+      signaling_thread_->PostTask(
+          [self = webrtc::scoped_refptr<RtciWebRtcPeerConnection>(this),
+           desc = std::move(desc), observer = std::move(observer)]() mutable {
+            webrtc::RTCError err =
+                self->ApplyRemoteDescription(std::move(desc));
+            if (observer) {
+              observer->OnSetRemoteDescriptionComplete(std::move(err));
+            }
+          });
+      return;
+    }
     webrtc::RTCError err = ApplyRemoteDescription(std::move(desc));
     if (observer) {
-      if (signaling_thread_ && !signaling_thread_->IsCurrent()) {
-        signaling_thread_->PostTask(
-            [observer = std::move(observer), err = std::move(err)]() mutable {
-              observer->OnSetRemoteDescriptionComplete(std::move(err));
-            });
-      } else {
-        observer->OnSetRemoteDescriptionComplete(std::move(err));
-      }
+      observer->OnSetRemoteDescriptionComplete(std::move(err));
     }
   }
 
@@ -1680,18 +2998,30 @@ class RtciWebRtcPeerConnection : public webrtc::PeerConnectionInterface {
       webrtc::SetSessionDescriptionObserver* observer,
       webrtc::SessionDescriptionInterface* desc) override {
     std::unique_ptr<webrtc::SessionDescriptionInterface> owned(desc);
+    webrtc::scoped_refptr<webrtc::SetSessionDescriptionObserver> obs(observer);
+    if (signaling_thread_ && !signaling_thread_->IsCurrent()) {
+      signaling_thread_->PostTask(
+          [self = webrtc::scoped_refptr<RtciWebRtcPeerConnection>(this),
+           owned = std::move(owned), obs = std::move(obs)]() mutable {
+            webrtc::RTCError err =
+                self->ApplyRemoteDescription(std::move(owned));
+            if (obs) {
+              if (err.ok()) {
+                obs->OnSuccess();
+              } else {
+                obs->OnFailure(std::move(err));
+              }
+            }
+          });
+      return;
+    }
     webrtc::RTCError err = ApplyRemoteDescription(std::move(owned));
-    if (observer) {
-      webrtc::scoped_refptr<webrtc::SetSessionDescriptionObserver> obs(
-          observer);
-      PostToSignalingThread([obs = std::move(obs),
-                             err = std::move(err)]() mutable {
-        if (err.ok()) {
-          obs->OnSuccess();
-        } else {
-          obs->OnFailure(std::move(err));
-        }
-      });
+    if (obs) {
+      if (err.ok()) {
+        obs->OnSuccess();
+      } else {
+        obs->OnFailure(std::move(err));
+      }
     }
   }
 
@@ -1726,16 +3056,22 @@ class RtciWebRtcPeerConnection : public webrtc::PeerConnectionInterface {
 
   void AddIceCandidate(std::unique_ptr<webrtc::IceCandidate> candidate,
                        std::function<void(webrtc::RTCError)> callback) override {
+    if (signaling_thread_ && !signaling_thread_->IsCurrent()) {
+      signaling_thread_->PostTask(
+          [self = webrtc::scoped_refptr<RtciWebRtcPeerConnection>(this),
+           candidate = std::move(candidate),
+           callback = std::move(callback)]() mutable {
+            webrtc::RTCError err =
+                self->AddIceCandidateInternal(candidate.get());
+            if (callback) {
+              callback(std::move(err));
+            }
+          });
+      return;
+    }
     webrtc::RTCError err = AddIceCandidateInternal(candidate.get());
     if (callback) {
-      if (signaling_thread_ && !signaling_thread_->IsCurrent()) {
-        signaling_thread_->PostTask(
-            [callback = std::move(callback), err = std::move(err)]() mutable {
-              callback(std::move(err));
-            });
-      } else {
-        callback(std::move(err));
-      }
+      callback(std::move(err));
     }
   }
 
@@ -1818,6 +3154,9 @@ class RtciWebRtcPeerConnection : public webrtc::PeerConnectionInterface {
           cb_ctx_->dispatch_mutex);
       observer_ = nullptr;
     }
+    bridge_->connected.store(false, std::memory_order_release);
+
+    StopMediaPipelines();
 
     RtciCrPeerConnection* raw_pc = nullptr;
     {
@@ -1866,10 +3205,15 @@ class RtciWebRtcPeerConnection : public webrtc::PeerConnectionInterface {
       cb_ctx_->pc = nullptr;
       observer_ = nullptr;
     }
+    bridge_->connected.store(false, std::memory_order_release);
 
-    // 2. Detach raw bridge handle so DataChannels cannot call into freed `pc`,
+    // 2. Detach senders and stop video encode/decode pipelines before destroying
+    //    the Rust peer connection.
+    StopMediaPipelines();
+
+    // 3. Detach raw bridge handle so DataChannels cannot call into freed `pc`,
     //    then destroy the Rust handle outside the lock (blocks until the Tokio
-    //    event pump exits so no further C callbacks can touch `cb_ctx_`).
+    //    event pump exits and all ChromiumUdpSockets close cleanly).
     RtciCrPeerConnection* raw_pc = nullptr;
     {
       std::lock_guard<std::mutex> lock(bridge_->mutex);
@@ -1880,6 +3224,10 @@ class RtciWebRtcPeerConnection : public webrtc::PeerConnectionInterface {
     if (raw_pc) {
       rtci_cr_pc_destroy(raw_pc);
     }
+
+    // 4. Destroy socket broker ONLY after `rtci_cr_pc_destroy` has returned and
+    //    dropped every `ChromiumUdpSocket`.
+    socket_broker_.reset();
   }
 
  private:
@@ -1948,18 +3296,22 @@ class RtciWebRtcPeerConnection : public webrtc::PeerConnectionInterface {
     const std::string id_suffix = base::NumberToString(tx_id);
     auto sender = webrtc::make_ref_counted<RtciRtpSender>(
         media_type, "rtci-sender-" + id_suffix, std::move(track),
-        init.stream_ids, init.send_encodings);
+        init.stream_ids, init.send_encodings, bridge_, tx_id,
+        video_encoder_factory_, env_);
 
     webrtc::scoped_refptr<webrtc::MediaStreamTrackInterface> recv_track;
+    webrtc::scoped_refptr<RtciVideoTrack> rtci_video_track;
     if (media_type == webrtc::MediaType::AUDIO) {
       recv_track = webrtc::make_ref_counted<RtciAudioTrack>(
           "rtci-remote-audio-" + id_suffix);
     } else {
-      recv_track = webrtc::make_ref_counted<RtciVideoTrack>(
+      rtci_video_track = webrtc::make_ref_counted<RtciVideoTrack>(
           "rtci-remote-video-" + id_suffix);
+      recv_track = rtci_video_track;
     }
     auto receiver = webrtc::make_ref_counted<RtciRtpReceiver>(
-        media_type, "rtci-receiver-" + id_suffix, std::move(recv_track));
+        media_type, "rtci-receiver-" + id_suffix, std::move(recv_track),
+        rtci_video_track);
 
     auto transceiver = webrtc::make_ref_counted<RtciRtpTransceiver>(
         tx_id, media_type, std::move(sender), std::move(receiver),
@@ -1967,8 +3319,167 @@ class RtciWebRtcPeerConnection : public webrtc::PeerConnectionInterface {
     {
       std::lock_guard<std::mutex> lock(state_mutex_);
       transceivers_.push_back(transceiver);
+      if (rtci_video_track && video_decoder_factory_) {
+        std::lock_guard<std::mutex> rx_lock(rx_mutex_);
+        video_rx_pipelines_.push_back(std::make_shared<RtciVideoReceivePipeline>(
+            bridge_, rtci_video_track, video_decoder_factory_, env_));
+      }
     }
     return webrtc::scoped_refptr<webrtc::RtpTransceiverInterface>(transceiver);
+  }
+
+  void StopMediaPipelines() {
+    std::vector<webrtc::scoped_refptr<RtciRtpTransceiver>> txs;
+    {
+      std::lock_guard<std::mutex> lock(state_mutex_);
+      txs = transceivers_;
+    }
+    for (auto& tx : txs) {
+      if (tx->rtci_sender()) {
+        tx->rtci_sender()->DetachAndStop();
+      }
+      if (tx->rtci_receiver() && tx->rtci_receiver()->rtci_video_track()) {
+        tx->rtci_receiver()->rtci_video_track()->SetEnded();
+      }
+    }
+    std::vector<std::shared_ptr<RtciVideoReceivePipeline>> rx_list;
+    {
+      std::lock_guard<std::mutex> rx_lock(rx_mutex_);
+      rx_list.swap(video_rx_pipelines_);
+      ssrc_to_rx_.clear();
+    }
+    for (auto& rx : rx_list) {
+      rx->Stop();
+    }
+  }
+
+  void FlushMediaStats() {
+    std::vector<webrtc::scoped_refptr<RtciRtpTransceiver>> txs;
+    {
+      std::lock_guard<std::mutex> lock(state_mutex_);
+      txs = transceivers_;
+    }
+    for (auto& tx : txs) {
+      if (tx->rtci_sender()) {
+        tx->rtci_sender()->FlushStats();
+      }
+    }
+    std::vector<std::shared_ptr<RtciVideoReceivePipeline>> rx_list;
+    {
+      std::lock_guard<std::mutex> rx_lock(rx_mutex_);
+      rx_list = video_rx_pipelines_;
+    }
+    for (auto& rx : rx_list) {
+      rx->FlushStats();
+    }
+  }
+
+  void SyncTransceiversFromDescription(
+      const webrtc::SessionDescriptionInterface* desc,
+      bool is_remote,
+      webrtc::SdpType sdp_type) {
+    if (!desc || !desc->description()) {
+      return;
+    }
+    const bool negotiated = (sdp_type == webrtc::SdpType::kAnswer);
+    std::lock_guard<std::mutex> lock(state_mutex_);
+
+    for (const auto& content : desc->description()->contents()) {
+      if (content.type != webrtc::MediaProtocolType::kRtp ||
+          !content.media_description()) {
+        continue;
+      }
+      const auto* media_desc = content.media_description();
+      const webrtc::MediaType mtype = media_desc->type();
+      if (mtype != webrtc::MediaType::AUDIO &&
+          mtype != webrtc::MediaType::VIDEO) {
+        continue;
+      }
+      const std::string mid = content.mid();
+
+      webrtc::scoped_refptr<RtciRtpTransceiver> matched;
+      for (const auto& tx : transceivers_) {
+        if (tx->mid().has_value() && *tx->mid() == mid) {
+          matched = tx;
+          break;
+        }
+      }
+      if (!matched) {
+        for (const auto& tx : transceivers_) {
+          if (!tx->mid().has_value() && tx->media_type() == mtype) {
+            matched = tx;
+            break;
+          }
+        }
+      }
+      if (!matched && is_remote) {
+        const uint32_t synth_id =
+            static_cast<uint32_t>(transceivers_.size() + 1000);
+        const std::string id_suffix = base::NumberToString(synth_id);
+        auto sender = webrtc::make_ref_counted<RtciRtpSender>(
+            mtype, "rtci-sender-" + id_suffix, nullptr,
+            std::vector<std::string>{},
+            std::vector<webrtc::RtpEncodingParameters>{}, bridge_, synth_id,
+            video_encoder_factory_, env_);
+
+        webrtc::scoped_refptr<webrtc::MediaStreamTrackInterface> recv_track;
+        webrtc::scoped_refptr<RtciVideoTrack> rtci_video_track;
+        if (mtype == webrtc::MediaType::AUDIO) {
+          recv_track = webrtc::make_ref_counted<RtciAudioTrack>(
+              "rtci-remote-audio-" + id_suffix);
+        } else {
+          rtci_video_track = webrtc::make_ref_counted<RtciVideoTrack>(
+              "rtci-remote-video-" + id_suffix);
+          recv_track = rtci_video_track;
+        }
+        auto receiver = webrtc::make_ref_counted<RtciRtpReceiver>(
+            mtype, "rtci-receiver-" + id_suffix, std::move(recv_track),
+            rtci_video_track);
+
+        matched = webrtc::make_ref_counted<RtciRtpTransceiver>(
+            synth_id, mtype, std::move(sender), std::move(receiver),
+            webrtc::RtpTransceiverDirection::kRecvOnly);
+        transceivers_.push_back(matched);
+        if (rtci_video_track && video_decoder_factory_) {
+          std::lock_guard<std::mutex> rx_lock(rx_mutex_);
+          video_rx_pipelines_.push_back(
+              std::make_shared<RtciVideoReceivePipeline>(
+                  bridge_, rtci_video_track, video_decoder_factory_, env_));
+        }
+      }
+
+      if (!matched) {
+        continue;
+      }
+      if (!mid.empty()) {
+        matched->SetMid(mid);
+      }
+      if (is_remote && matched->rtci_receiver()) {
+        std::vector<std::string> remote_stream_ids;
+        for (const auto& sp : media_desc->streams()) {
+          for (const auto& sid : sp.stream_ids()) {
+            if (!sid.empty() &&
+                std::find(remote_stream_ids.begin(), remote_stream_ids.end(),
+                          sid) == remote_stream_ids.end()) {
+              remote_stream_ids.push_back(sid);
+            }
+          }
+        }
+        if (remote_stream_ids.empty() &&
+            (media_desc->direction() ==
+                 webrtc::RtpTransceiverDirection::kSendRecv ||
+             media_desc->direction() ==
+                 webrtc::RtpTransceiverDirection::kSendOnly)) {
+          remote_stream_ids.push_back("rtci-stream-" + mid);
+        }
+        if (!remote_stream_ids.empty()) {
+          matched->rtci_receiver()->SetStreamIds(std::move(remote_stream_ids));
+        }
+      }
+      if (negotiated) {
+        matched->SetCurrentDirection(matched->direction());
+      }
+    }
   }
 
   webrtc::RTCError CreateImplicitLocalDescription(
@@ -2062,6 +3573,7 @@ class RtciWebRtcPeerConnection : public webrtc::PeerConnectionInterface {
     }
 
     desc->RelinquishThreadOwnership();
+    SyncTransceiversFromDescription(desc.get(), /*is_remote=*/false, sdp_type);
     {
       std::lock_guard<std::mutex> lock(state_mutex_);
       switch (sdp_type) {
@@ -2135,6 +3647,7 @@ class RtciWebRtcPeerConnection : public webrtc::PeerConnectionInterface {
     }
 
     desc->RelinquishThreadOwnership();
+    SyncTransceiversFromDescription(desc.get(), /*is_remote=*/true, sdp_type);
     {
       std::lock_guard<std::mutex> lock(state_mutex_);
       switch (sdp_type) {
@@ -2259,6 +3772,20 @@ class RtciWebRtcPeerConnection : public webrtc::PeerConnectionInterface {
   void OnConnectionStateOnSignalingThread(RtciCrConnectionState state) {
     const auto mapped = FromRtciConnectionState(state);
     connection_state_.store(mapped, std::memory_order_release);
+    const bool is_conn = (mapped == PeerConnectionState::kConnected);
+    bridge_->connected.store(is_conn, std::memory_order_release);
+    if (is_conn) {
+      std::vector<webrtc::scoped_refptr<RtciRtpTransceiver>> txs;
+      {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        txs = transceivers_;
+      }
+      for (auto& tx : txs) {
+        if (tx->rtci_sender()) {
+          tx->rtci_sender()->RequestKeyFrame();
+        }
+      }
+    }
     if (observer_) {
       observer_->OnConnectionChange(mapped);
     }
@@ -2404,8 +3931,59 @@ class RtciWebRtcPeerConnection : public webrtc::PeerConnectionInterface {
     cbs.on_data_channel_open = &HandleDataChannelOpen;
     cbs.on_data_channel_close = &HandleDataChannelClose;
     cbs.on_data_channel_message = &HandleDataChannelMessage;
-    cbs.on_rtp_packet = nullptr;
+    cbs.on_rtp_packet = &HandleRtpPacket;
     return cbs;
+  }
+
+  void DispatchInboundRtp(uint32_t ssrc, std::vector<uint8_t> pkt) {
+    std::shared_ptr<RtciVideoReceivePipeline> target;
+    {
+      std::lock_guard<std::mutex> lock(rx_mutex_);
+      auto it = ssrc_to_rx_.find(ssrc);
+      if (it != ssrc_to_rx_.end()) {
+        target = it->second;
+      } else if (!video_rx_pipelines_.empty()) {
+        // Assign first unbound video receive pipeline (or fallback to index 0).
+        for (const auto& candidate : video_rx_pipelines_) {
+          bool used = false;
+          for (const auto& [existing_ssrc, existing_rx] : ssrc_to_rx_) {
+            if (existing_rx == candidate) {
+              used = true;
+              break;
+            }
+          }
+          if (!used) {
+            target = candidate;
+            break;
+          }
+        }
+        if (!target) {
+          target = video_rx_pipelines_.front();
+        }
+        if (ssrc != 0 && target) {
+          ssrc_to_rx_[ssrc] = target;
+        }
+      }
+    }
+    if (target) {
+      target->OnRtpPacket(ssrc, std::move(pkt));
+    }
+  }
+
+  static void HandleRtpPacket(void* user_data,
+                              uint32_t ssrc,
+                              const uint8_t* rtp_bytes,
+                              size_t len) {
+    if (!user_data || !rtp_bytes || len < 13) {
+      return;
+    }
+    auto* raw_ctx = static_cast<CallbackContext*>(user_data);
+    std::vector<uint8_t> copy(rtp_bytes, rtp_bytes + len);
+    std::lock_guard<std::mutex> lock(raw_ctx->mutex);
+    if (!raw_ctx->alive || !raw_ctx->pc) {
+      return;
+    }
+    raw_ctx->pc->DispatchInboundRtp(ssrc, std::move(copy));
   }
 
   static void HandleIceCandidate(void* user_data,
@@ -2508,11 +4086,20 @@ class RtciWebRtcPeerConnection : public webrtc::PeerConnectionInterface {
   RTCConfiguration config_;
   webrtc::PeerConnectionObserver* observer_ = nullptr;
   webrtc::Thread* signaling_thread_ = nullptr;
+  webrtc::Environment env_;
+  std::shared_ptr<webrtc::VideoEncoderFactory> video_encoder_factory_;
+  std::shared_ptr<webrtc::VideoDecoderFactory> video_decoder_factory_;
+  std::unique_ptr<RtciChromiumSocketBroker> socket_broker_;
   std::unique_ptr<webrtc::PeerConnectionTracerInterface> tracer_;
   std::unique_ptr<webrtc::DataChannelEventObserverInterface> dc_event_observer_;
 
   std::shared_ptr<SharedBridgeHandle> bridge_;
   std::shared_ptr<CallbackContext> cb_ctx_;
+
+  std::mutex rx_mutex_;
+  std::vector<std::shared_ptr<RtciVideoReceivePipeline>> video_rx_pipelines_;
+  std::unordered_map<uint32_t, std::shared_ptr<RtciVideoReceivePipeline>>
+      ssrc_to_rx_;
 
   std::unique_ptr<webrtc::SessionDescriptionInterface>
       pending_local_description_;
@@ -2543,23 +4130,41 @@ class RtciWebRtcPeerConnection : public webrtc::PeerConnectionInterface {
 
 }  // namespace
 
+RtciPeerConnectionDeps::RtciPeerConnectionDeps() = default;
+RtciPeerConnectionDeps::RtciPeerConnectionDeps(RtciPeerConnectionDeps&&) =
+    default;
+RtciPeerConnectionDeps& RtciPeerConnectionDeps::operator=(
+    RtciPeerConnectionDeps&&) = default;
+RtciPeerConnectionDeps::~RtciPeerConnectionDeps() = default;
+
+webrtc::RTCErrorOr<webrtc::scoped_refptr<webrtc::PeerConnectionInterface>>
+CreateRtciPeerConnection(
+    const webrtc::PeerConnectionInterface::RTCConfiguration& config,
+    webrtc::PeerConnectionObserver* observer,
+    RtciPeerConnectionDeps deps) {
+  if (!observer) {
+    return webrtc::RTCError(webrtc::RTCErrorType::INVALID_PARAMETER,
+                            "PeerConnectionObserver is null");
+  }
+  auto pc = webrtc::make_ref_counted<RtciWebRtcPeerConnection>(
+      config, observer, std::move(deps));
+  webrtc::RTCError init_err = pc->Initialize();
+  if (!init_err.ok()) {
+    return init_err;
+  }
+  return webrtc::scoped_refptr<webrtc::PeerConnectionInterface>(std::move(pc));
+}
+
 webrtc::RTCErrorOr<webrtc::scoped_refptr<webrtc::PeerConnectionInterface>>
 CreateRtciPeerConnection(
     const webrtc::PeerConnectionInterface::RTCConfiguration& config,
     webrtc::PeerConnectionObserver* observer,
     webrtc::Thread* signaling_thread,
     std::unique_ptr<webrtc::PeerConnectionTracerInterface> tracer) {
-  if (!observer) {
-    return webrtc::RTCError(webrtc::RTCErrorType::INVALID_PARAMETER,
-                            "PeerConnectionObserver is null");
-  }
-  auto pc = webrtc::make_ref_counted<RtciWebRtcPeerConnection>(
-      config, observer, signaling_thread, std::move(tracer));
-  webrtc::RTCError init_err = pc->Initialize();
-  if (!init_err.ok()) {
-    return init_err;
-  }
-  return webrtc::scoped_refptr<webrtc::PeerConnectionInterface>(std::move(pc));
+  RtciPeerConnectionDeps deps;
+  deps.signaling_thread = signaling_thread;
+  deps.tracer = std::move(tracer);
+  return CreateRtciPeerConnection(config, observer, std::move(deps));
 }
 
 }  // namespace rtci_chromium

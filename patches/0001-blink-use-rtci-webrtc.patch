@@ -23,27 +23,46 @@ index 5a8821b2a5..31284bbd1a 100644
  
  specific_include_rules = {
 diff --git a/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc b/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc
-index 40fae35525..224001ec57 100644
+index 40fae35525..36ddbc2fc2 100644
 --- a/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc
 +++ b/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc
-@@ -104,6 +104,10 @@
+@@ -104,6 +104,11 @@
  #include "third_party/blink/renderer/platform/wtf/cross_thread_functional.h"
  #include "third_party/blink/renderer/platform/wtf/functional.h"
  #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
 +#include "third_party/rtci/rtci_buildflags.h"
 +#if BUILDFLAG(USE_RTCI_WEBRTC)
++#include "base/functional/callback_helpers.h"
 +#include "third_party/rtci/rtci_peer_connection_impl.h"
 +#endif
  #include "third_party/webrtc/api/async_dns_resolver.h"
  #include "third_party/webrtc/api/create_modular_peer_connection_factory.h"
  #include "third_party/webrtc/api/enable_media.h"
-@@ -988,6 +992,15 @@ PeerConnectionDependencyFactory::CreatePeerConnection(
+@@ -988,6 +993,33 @@ PeerConnectionDependencyFactory::CreatePeerConnection(
      return nullptr;
    }
  
 +#if BUILDFLAG(USE_RTCI_WEBRTC)
++  if (!rtci_video_encoder_factory_) {
++    rtci_video_encoder_factory_ = blink::CreateWebrtcVideoEncoderFactory(
++        gpu_factories_, /*encoder_metrics_provider_factory=*/nullptr,
++        base::DoNothing());
++  }
++  if (!rtci_video_decoder_factory_) {
++    rtci_video_decoder_factory_ = blink::CreateWebrtcVideoDecoderFactory(
++        gpu_factories_, gfx::ColorSpace(), base::DoNothing());
++  }
++  rtci_chromium::RtciPeerConnectionDeps rtci_deps;
++  rtci_deps.signaling_thread = GetSignalingThread();
++  rtci_deps.network_thread = GetNetworkThread();
++  rtci_deps.socket_factory = socket_factory_.get();
++  rtci_deps.network_manager = network_manager_.get();
++  rtci_deps.env = WebRtcEnvironment();
++  rtci_deps.video_encoder_factory = rtci_video_encoder_factory_;
++  rtci_deps.video_decoder_factory = rtci_video_decoder_factory_;
++  rtci_deps.tracer = std::move(tracer);
 +  auto rtci_pc_or_error = rtci_chromium::CreateRtciPeerConnection(
-+      config, observer, GetSignalingThread(), std::move(tracer));
++      config, observer, std::move(rtci_deps));
 +  if (rtci_pc_or_error.ok()) {
 +    return rtci_pc_or_error.value();
 +  }
@@ -53,7 +72,7 @@ index 40fae35525..224001ec57 100644
    webrtc::PeerConnectionDependencies dependencies(observer);
    dependencies.tracer = std::move(tracer);
    // |web_frame| may be null in tests, e.g. if
-@@ -1007,6 +1020,7 @@ PeerConnectionDependencyFactory::CreatePeerConnection(
+@@ -1007,6 +1039,7 @@ PeerConnectionDependencyFactory::CreatePeerConnection(
      ThrowExceptionFromRTCError(pc_or_error.error(), exception_state);
      return nullptr;
    }
@@ -61,3 +80,41 @@ index 40fae35525..224001ec57 100644
  }
  
  std::unique_ptr<webrtc::PortAllocator>
+@@ -1192,6 +1225,10 @@ void PeerConnectionDependencyFactory::CleanupPeerConnectionFactory() {
+   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+   DVLOG(1) << "PeerConnectionDependencyFactory::CleanupPeerConnectionFactory()";
+   socket_factory_ = nullptr;
++#if BUILDFLAG(USE_RTCI_WEBRTC)
++  rtci_video_encoder_factory_.reset();
++  rtci_video_decoder_factory_.reset();
++#endif
+   // Not obtaining `signaling_thread` using GetWebRtcSignalingTaskRunner()
+   // because that method triggers EnsureInitialized() and we're trying to
+   // perform cleanup.
+diff --git a/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.h b/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.h
+index b3b8a096c5..ef580033c4 100644
+--- a/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.h
++++ b/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.h
+@@ -29,6 +29,11 @@
+ #include "third_party/blink/renderer/platform/mojo/mojo_binding_context.h"
+ #include "third_party/blink/renderer/platform/supplementable.h"
+ #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
++#include "third_party/rtci/rtci_buildflags.h"
++#if BUILDFLAG(USE_RTCI_WEBRTC)
++#include "third_party/webrtc/api/video_codecs/video_decoder_factory.h"
++#include "third_party/webrtc/api/video_codecs/video_encoder_factory.h"
++#endif
+ #include "third_party/webrtc/api/async_dns_resolver.h"
+ #include "third_party/webrtc/api/jsep.h"
+ #include "third_party/webrtc/api/media_stream_interface.h"
+@@ -242,6 +247,10 @@ class MODULES_EXPORT PeerConnectionDependencyFactory
+   // uses |p2p_socket_dispatcher_|.
+   std::unique_ptr<IpcNetworkManager> network_manager_;
+   std::unique_ptr<IpcPacketSocketFactory> socket_factory_;
++#if BUILDFLAG(USE_RTCI_WEBRTC)
++  std::shared_ptr<webrtc::VideoEncoderFactory> rtci_video_encoder_factory_;
++  std::shared_ptr<webrtc::VideoDecoderFactory> rtci_video_decoder_factory_;
++#endif
+ 
+   Member<WebrtcVideoPerfReporter> webrtc_video_perf_reporter_;
+ 

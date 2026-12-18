@@ -107,23 +107,28 @@ Reports are written to `bench/results/latest.md`, `bench/results/latest.json`, a
 
 ---
 
-## 4. Measured Head-to-Head Results (Chromium 162, macOS aarch64)
+## 4. Measured Head-to-Head Results (Chromium 162, macOS aarch64, Sandboxed `--sandbox`)
 
-Both binaries are compiled from the exact same Chromium `162.0.8225.0` source tree (`is_debug = false`, `dcheck_always_on = false`), differing only by the GN flag `use_rtci_webrtc = false` (`ContentShell-Stock.app`) vs `use_rtci_webrtc = true` (`ContentShell-Rtci.app`, linking `librtci_chromium_bridge.a` directly in-process inside Blink's `PeerConnectionDependencyFactory::CreatePeerConnection`).
+Both binaries are compiled from the exact same Chromium `162.0.8225.0` release source tree (`is_debug = false`, `dcheck_always_on = false`), differing only by the GN flag `use_rtci_webrtc = false` (`ContentShell-Stock.app`) vs `use_rtci_webrtc = true` (`ContentShell-Rtci.app`, linking `librtci_chromium_bridge.a` directly in-process inside Blink's `PeerConnectionDependencyFactory::CreatePeerConnection`).
+
+Both runs execute with **Chromium's real macOS Seatbelt renderer sandbox enabled (`--sandbox`)**: all UDP sockets, interface enumeration, and DNS resolution route through Chromium's **`network::mojom::P2PSocketManager` Mojo IPC** (`IpcPacketSocketFactory` + `IpcNetworkManager` → `ChromiumP2pRuntime`), and Suite 5 encodes/decodes live VP8 streams through Blink's `VideoEncoderFactory` / `VideoDecoderFactory` over SRTP.
 
 Full report: [`bench/results/native-chromium162-stock-vs-rtci.md`](bench/results/native-chromium162-stock-vs-rtci.md) ([JSON](bench/results/native-chromium162-stock-vs-rtci.json)).
 
-| Benchmark (DTLS 1.3 `FEFC` + PQ `X25519MLKEM768` `4588`) | Stock Chromium 162 (`libwebrtc`) | `chromium-rtci 162` (native `rtci`) | Delta |
+| Benchmark (DTLS 1.3 `FEFC` + PQ `X25519MLKEM768` `4588`, Sandboxed `P2PSocketManager`) | Stock Chromium 162 (`libwebrtc`) | `chromium-rtci 162` (native `rtci`) | Delta |
 | --- | ---: | ---: | --- |
-| **Call Setup Latency — p50** (20 calls) | 10.7 ms | **5.2 ms** | **-51.4% (2.06× faster)** |
-| **Call Setup Latency — p99** (20 calls) | 55.8 ms | **6.4 ms** | **-88.5% (8.7× faster)** |
-| **Call Setup Latency — Mean** (20 calls) | 16.77 ms | **5.24 ms** | **-68.7% (3.20× faster)** |
-| **DataChannel Bulk Throughput** (10 MiB, 16 KiB chunks) | 253.59 Mbps | **1,018.03 Mbps** | **+301.4% (4.01× faster)** |
-| **DataChannel Bulk Elapsed** (10 MiB) | 330.8 ms | **82.4 ms** | **-75.1%** |
-| **DataChannel Ping-Pong Mean RTT** (500× 64 B) | 0.141 ms | **0.087 ms** | **-38.3%** |
-| **DataChannel Ping-Pong Max RTT** (500× 64 B) | 1.4 ms | **0.2 ms** | **-85.7% (7× lower tail)** |
-| **Net OS RSS Growth** (0 → 50 PCs) | +3.42 MiB (0.068 MiB/PC) | **+3.14 MiB** (0.063 MiB/PC) | **-8.2%** |
-| **50-PC Creation Batch** (25 → 50 tier) | 29.6 ms | **17.8 ms** | **-39.9% faster** |
-| **Framework Binary Size** *(Phase 1 — both stacks linked)* | 299.76 MiB | 321.29 MiB | +7.2% *(until `libwebrtc` stripped in Phase 2)* |
+| **Call Setup Latency — p50** (20 calls) | 7.6 ms | **5.4 ms** | **-28.9% (1.41× faster)** |
+| **Call Setup Latency — p95** (20 calls) | 14.8 ms | **6.2 ms** | **-58.1% (2.39× faster)** |
+| **Call Setup Latency — p99** (20 calls) | 121.3 ms | **6.4 ms** | **-94.7% (19× faster tail)** |
+| **Call Setup Latency — Mean** (20 calls) | 14.05 ms | **5.39 ms** | **-61.6% (2.61× faster)** |
+| **DataChannel Bulk Throughput** (10 MiB, 16 KiB chunks) | 269.56 Mbps | **468.38 Mbps** | **+73.8% (1.74× faster)** |
+| **DataChannel Bulk Elapsed** (10 MiB) | 311.2 ms | **179.1 ms** | **-42.4%** |
+| **DataChannel Ping-Pong Max RTT** (500× 64 B) | 1.6 ms | **0.5 ms** | **-68.8% (3.2× lower tail)** |
+| **Live VP8 Video — 1 stream × 4s** (Encode / Decode / Lost) | 20 / 21 fps (0 lost) | **27 / 27 fps (0 lost)** | **+35% FPS, 0.389 vs 1.0 ms jitter** |
+| **Live VP8 Video — 4 streams × 4s** (Encode / Decode / Lost) | 29.75 / 29.5 fps (0 lost) | **28.75 / 28.75 fps (0 lost)** | **Full 4-stream parity** |
+| **Live VP8 Video — 8 streams × 4s** (Encode / Decode / Lost) | 29.88 / 29.5 fps (0 lost) | **29.38 / 29.38 fps (0 lost)** | **-42% jitter (0.217 vs 0.375 ms)** |
+| **50-PC Creation Batch** (25 → 50 tier) | 28.5 ms | **26.5 ms** | **-7.0% faster** |
+| **Net OS RSS Growth** (0 → 50 PCs, 7 host ifaces) | +3.43 MiB (0.069 MiB/PC) | +31.11 MiB (0.622 MiB/PC) | *Gathering all 7 host ifaces (350 Mojo sockets)* |
+| **Framework Binary Size** *(both stacks linked)* | 299.76 MiB | 324.64 MiB | +8.3% *(until `libwebrtc` stripped in Phase 3)* |
 
-> **Phase 1 Scope Note:** Suites 1–4 exercise the full zero-IPC native Rust `rtci` stack end-to-end inside Blink (ICE, DTLS 1.3, `X25519MLKEM768`, SCTP DataChannels, W3C `getStats()`). Phase 2 will wire Blink video/audio track encode/decode frames into `rtci_cr_pc_write_rtp` (Suite 5) and route sockets through `network::mojom::P2PSocketManager` before stripping `libwebrtc` from the GN graph.
+> **Phase 3 Roadmap:** Cap default interface gathering to default-route (`with_one_per_family(true)`) to bring 50-PC sandboxed Mojo socket RSS below stock Chromium, add audio track encode/decode wiring, and strip `third_party/webrtc` transport targets from the GN build graph when `use_rtci_webrtc = true`.

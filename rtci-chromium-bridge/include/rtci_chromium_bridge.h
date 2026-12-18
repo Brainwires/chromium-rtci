@@ -19,7 +19,7 @@
 extern "C" {
 #endif
 
-#define RTCI_CR_ABI_VERSION 1u
+#define RTCI_CR_ABI_VERSION 2u
 
 typedef struct RtciCrFactory RtciCrFactory;
 typedef struct RtciCrPeerConnection RtciCrPeerConnection;
@@ -114,6 +114,60 @@ typedef struct RtciCrCallbacks {
                         size_t len);
 } RtciCrCallbacks;
 
+/* Sandbox-brokered socket callbacks (e.g. Chromium P2PSocketManager / Mojo). */
+typedef void (*RtciCrUdpRecvCallback)(void* rust_socket_ctx,
+                                      const char* src_ip,
+                                      uint16_t src_port,
+                                      const uint8_t* data,
+                                      size_t len,
+                                      int8_t ecn);
+
+typedef void (*RtciCrInterfaceCallback)(void* rust_ctx,
+                                        const char* name,
+                                        const char* ip,
+                                        int32_t prefix_len);
+
+typedef void (*RtciCrResolveCallback)(void* rust_ctx,
+                                      const char* ip,
+                                      uint16_t port);
+
+typedef struct RtciCrSocketOps {
+  /* Bind a UDP socket via the embedder's broker.
+   * Writes bound IP (NUL-terminated) and port into out_bound_ip/out_bound_port.
+   * Returns >= 0 socket_id on success, or < 0 on failure. */
+  int64_t (*udp_bind)(void* broker_user_data,
+                      const char* local_ip,
+                      uint16_t local_port,
+                      RtciCrUdpRecvCallback on_recv,
+                      void* rust_socket_ctx,
+                      char* out_bound_ip,
+                      size_t out_bound_ip_cap,
+                      uint16_t* out_bound_port);
+  /* Send a UDP datagram via the embedder's broker.
+   * Returns >= 0 bytes sent, or < 0 on failure. */
+  int32_t (*udp_send_to)(void* broker_user_data,
+                         int64_t socket_id,
+                         const char* dst_ip,
+                         uint16_t dst_port,
+                         const uint8_t* data,
+                         size_t len,
+                         uint8_t traffic_class);
+  /* Close a UDP socket synchronously so on_recv will never fire again. */
+  void (*udp_close)(void* broker_user_data, int64_t socket_id);
+  /* Enumerate local network interfaces from the embedder's broker.
+   * Returns >= 0 count, or < 0 on error. */
+  int32_t (*get_interfaces)(void* broker_user_data,
+                            RtciCrInterfaceCallback on_iface,
+                            void* rust_ctx);
+  /* Optional DNS host resolution via the embedder's broker (may be NULL).
+   * Returns >= 0 address count, or < 0 on error. */
+  int32_t (*resolve_host)(void* broker_user_data,
+                          const char* host,
+                          uint16_t port,
+                          RtciCrResolveCallback on_addr,
+                          void* rust_ctx);
+} RtciCrSocketOps;
+
 /* Factory lifecycle (owns one shared multi-thread Tokio runtime). */
 RtciCrFactory* rtci_cr_factory_create(void);
 void rtci_cr_factory_destroy(RtciCrFactory* factory);
@@ -123,6 +177,12 @@ RtciCrPeerConnection* rtci_cr_pc_create(RtciCrFactory* factory,
                                         const char* config_json,
                                         const RtciCrCallbacks* callbacks,
                                         void* user_data);
+RtciCrPeerConnection* rtci_cr_pc_create_ex(RtciCrFactory* factory,
+                                           const char* config_json,
+                                           const RtciCrCallbacks* callbacks,
+                                           void* user_data,
+                                           const RtciCrSocketOps* socket_ops,
+                                           void* socket_user_data);
 RtciCrStatus rtci_cr_pc_close(RtciCrPeerConnection* pc);
 void rtci_cr_pc_destroy(RtciCrPeerConnection* pc);
 
@@ -163,10 +223,29 @@ uint64_t rtci_cr_dc_buffered_amount(RtciCrPeerConnection* pc, uint32_t dc_id);
 int64_t rtci_cr_pc_add_transceiver(RtciCrPeerConnection* pc,
                                    RtciCrMediaKind kind,
                                    RtciCrTransceiverDirection direction);
+uint32_t rtci_cr_pc_transceiver_ssrc(RtciCrPeerConnection* pc,
+                                     uint32_t transceiver_id);
 RtciCrStatus rtci_cr_pc_write_rtp(RtciCrPeerConnection* pc,
                                   uint32_t transceiver_id,
                                   const uint8_t* rtp_bytes,
                                   size_t len);
+RtciCrStatus rtci_cr_pc_update_encoder_stats(RtciCrPeerConnection* pc,
+                                             uint32_t ssrc,
+                                             uint32_t frames_encoded,
+                                             uint32_t key_frames_encoded,
+                                             uint32_t frame_width,
+                                             uint32_t frame_height,
+                                             double frames_per_second,
+                                             double total_encode_time_sec);
+RtciCrStatus rtci_cr_pc_update_decoder_stats(RtciCrPeerConnection* pc,
+                                             uint32_t ssrc,
+                                             uint32_t frames_received,
+                                             uint32_t frames_decoded,
+                                             uint32_t key_frames_decoded,
+                                             uint32_t frame_width,
+                                             uint32_t frame_height,
+                                             double frames_per_second,
+                                             double total_decode_time_sec);
 
 /* Statistics, strings, diagnostics, and engine metadata. */
 RtciCrStatus rtci_cr_pc_get_stats_json(RtciCrPeerConnection* pc,

@@ -55,16 +55,21 @@ c++ -std=c++20 -Wall -Wextra -Werror -fsyntax-only -Iinclude -Icpp -DRTCI_STANDA
 
 ---
 
-## 2. Building Stock Chromium vs `chromium-rtci` Side-by-Side
+## 2. Building Branded `Chromium RTCI` or Stock vs `chromium-rtci` Side-by-Side
 
-Because every Chromium patch is gated behind `#if BUILDFLAG(USE_RTCI_WEBRTC)`, a single shallow Chromium checkout builds both stock Chromium (`out/Stock`) and `chromium-rtci` (`out/Rtci`):
+Because every Chromium patch is gated behind `#if BUILDFLAG(USE_RTCI_WEBRTC)`, a single shallow Chromium checkout can either cut a full branded **`Chromium RTCI.app`** installer or build Stock (`out/Stock`) and `chromium-rtci` (`out/Rtci`) side-by-side:
 
 ```bash
-# Requires depot_tools (`fetch`, `gclient`, `gn`, `autoninja`) and Rust >= 1.89
-./scripts/bootstrap-chromium.sh --jobs 8
+# Reproduce the exact branded Chromium RTCI.app (H.264/AAC codecs, macOS icon kit,
+# built-in interactive chrome://whats-new, plus signed .dmg & /Applications install):
+./scripts/bootstrap-chromium.sh \
+  --rtci-only --chrome-only --proprietary-codecs --dmg --install --jobs 6
 
-# Or build lightweight `content_shell` binaries only for rapid benchmarking:
-./scripts/bootstrap-chromium.sh --content-shell-only --jobs 8
+# Optionally add Developer ID signing on macOS:
+#   --sign-id "Developer ID Application: Your Name (TEAMID)"
+
+# Or build lightweight `content_shell` binaries side-by-side (Stock vs Rtci) for benchmarking:
+./scripts/bootstrap-chromium.sh --content-shell-only --no-branding --jobs 6
 ```
 
 See [`docs/chromium-seam.md`](docs/chromium-seam.md) for the exact Blink integration seam (`PeerConnectionDependencyFactory`, `RTCPeerConnectionHandler`) and how Chromium's renderer sandbox brokers UDP/TCP sockets through `network::mojom::P2PSocketManager` into `rtci_stream_driver::runtime::Runtime`.

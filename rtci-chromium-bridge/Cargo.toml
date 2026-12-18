@@ -12,8 +12,8 @@ crate-type = ["staticlib", "rlib"]
 
 [dependencies]
 bytes = "1.12.0"
-rtci = { path = "/Users/nightness/Source/Brainwires/rtci", default-features = false, features = ["crypto-aws-lc-rs"] }
-rtci-stream-driver = { path = "/Users/nightness/Source/Brainwires/rtci/examples/stream-driver", default-features = false, features = ["peer", "runtime-tokio"] }
+rtci = { git = "https://github.com/Brainwires/rtci.git", branch = "master", default-features = false, features = ["crypto-aws-lc-rs"] }
+rtci-stream-driver = { git = "https://github.com/Brainwires/rtci.git", branch = "master", default-features = false, features = ["peer", "runtime-tokio"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.114"
 tokio = { version = "1.52.3", features = ["rt-multi-thread", "sync", "time", "net"] }

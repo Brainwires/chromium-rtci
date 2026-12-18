@@ -24,7 +24,29 @@ buildflag_header("rtci_buildflags") {
 }
 
 if (use_rtci_webrtc) {
-  config("rtci_bridge_link_config") {
+  # Real C++20 `webrtc::PeerConnectionInterface` + `webrtc::DataChannelInterface`
+  # + `webrtc::RTCStatsReport` implementation backed by `librtci_chromium_bridge.a`.
+  source_set("rtci_peer_connection") {
+    sources = [
+      "include/rtci_chromium_bridge.h",
+      "rtci_peer_connection_impl.cc",
+      "rtci_peer_connection_impl.h",
+    ]
+
+    public_deps = [
+      ":rtci_buildflags",
+      "//third_party/webrtc_overrides:webrtc_component",
+    ]
+
+    deps = [
+      "//base",
+      "//third_party/abseil-cpp:absl",
+    ]
+
+    # Attach native staticlib + system frameworks directly to this source_set
+    # (NOT all_dependent_configs) so GN links them into the enclosing
+    # shared_library (Chrome/Content Shell Framework) and stops at the
+    # shared_library boundary rather than leaking into macOS Helper executables.
     if (is_win) {
       libs = [
         rebase_path("$rtci_bridge_prebuilt_dir/rtci_chromium_bridge.lib",
@@ -54,28 +76,6 @@ if (use_rtci_webrtc) {
         "m",
       ]
     }
-  }
-
-  # Real C++20 `webrtc::PeerConnectionInterface` + `webrtc::DataChannelInterface`
-  # + `webrtc::RTCStatsReport` implementation backed by `librtci_chromium_bridge.a`.
-  source_set("rtci_peer_connection") {
-    sources = [
-      "include/rtci_chromium_bridge.h",
-      "rtci_peer_connection_impl.cc",
-      "rtci_peer_connection_impl.h",
-    ]
-
-    public_deps = [
-      ":rtci_buildflags",
-      "//third_party/webrtc_overrides:webrtc_component",
-    ]
-
-    deps = [
-      "//base",
-      "//third_party/abseil-cpp:absl",
-    ]
-
-    all_dependent_configs = [ ":rtci_bridge_link_config" ]
   }
 } else {
   # Zero-overhead stub target when `use_rtci_webrtc = false` so Blink's

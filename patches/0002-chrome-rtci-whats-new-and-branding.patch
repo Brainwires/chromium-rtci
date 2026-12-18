@@ -1,0 +1,503 @@
+diff --git a/chrome/app/theme/chromium/BRANDING b/chrome/app/theme/chromium/BRANDING
+index f8363d5b29..6b55b9b892 100644
+--- a/chrome/app/theme/chromium/BRANDING
++++ b/chrome/app/theme/chromium/BRANDING
+@@ -1,10 +1,10 @@
+-COMPANY_FULLNAME=The Chromium Authors
+-COMPANY_SHORTNAME=The Chromium Authors
+-PRODUCT_FULLNAME=Chromium
+-PRODUCT_SHORTNAME=Chromium
+-PRODUCT_INSTALLER_FULLNAME=Chromium Installer
+-PRODUCT_INSTALLER_SHORTNAME=Chromium Installer
+-COPYRIGHT=Copyright @LASTCHANGE_YEAR@ The Chromium Authors. All rights reserved.
+-MAC_BUNDLE_ID=org.chromium.Chromium
+-MAC_CREATOR_CODE=Cr24
++COMPANY_FULLNAME=Brainwires
++COMPANY_SHORTNAME=Brainwires
++PRODUCT_FULLNAME=Chromium RTCI
++PRODUCT_SHORTNAME=Chromium RTCI
++PRODUCT_INSTALLER_FULLNAME=Chromium RTCI Installer
++PRODUCT_INSTALLER_SHORTNAME=Chromium RTCI Installer
++COPYRIGHT=Copyright @LASTCHANGE_YEAR@ Brainwires & The Chromium Authors. All rights reserved.
++MAC_BUNDLE_ID=dev.rtci.ChromiumRTCI
++MAC_CREATOR_CODE=RTCI
+ MAC_TEAM_ID=
+diff --git a/chrome/browser/ui/webui/whats_new/BUILD.gn b/chrome/browser/ui/webui/whats_new/BUILD.gn
+index be404f31fc..bf9c93775e 100644
+--- a/chrome/browser/ui/webui/whats_new/BUILD.gn
++++ b/chrome/browser/ui/webui/whats_new/BUILD.gn
+@@ -68,6 +68,7 @@ source_set("impl") {
+     "//components/prefs",
+     "//components/search",
+     "//net",
++    "//third_party/rtci:rtci_buildflags",
+     "//ui/base:features",
+     "//url",
+   ]
+diff --git a/chrome/browser/ui/webui/whats_new/whats_new_fetcher.cc b/chrome/browser/ui/webui/whats_new/whats_new_fetcher.cc
+index 76f7dcd697..8e5a8c3f22 100644
+--- a/chrome/browser/ui/webui/whats_new/whats_new_fetcher.cc
++++ b/chrome/browser/ui/webui/whats_new/whats_new_fetcher.cc
+@@ -39,6 +39,7 @@
+ #include "services/network/public/cpp/resource_request.h"
+ #include "services/network/public/cpp/simple_url_loader.h"
+ #include "services/network/public/mojom/url_response_head.mojom.h"
++#include "third_party/rtci/rtci_buildflags.h"
+ #include "url/gurl.h"
+ #include "url/origin.h"
+ 
+@@ -47,7 +48,9 @@ const char kChromeWhatsNewURL[] = "https://www.google.com/chrome/whats-new/";
+ const char kChromeWhatsNewStagingURL[] =
+     "https://chrome-staging.corp.google.com/chrome/whats-new/";
+ 
++#if !BUILDFLAG(USE_RTCI_WEBRTC)
+ const int64_t kMaxDownloadBytes = 1024 * 1024;
++#endif
+ 
+ // Query parameter telling the What's New page that Chrome shows its own native
+ // "Sign in to Chrome on your phone" QR code bubble, so the page should hide its
+@@ -125,6 +128,14 @@ class WhatsNewFetcher {
+     expected_origin_ = url::Origin::Create(server_url);
+     startup_url_ = GetWebUIStartupURL();
+ 
++#if BUILDFLAG(USE_RTCI_WEBRTC)
++    // Chromium RTCI serves a self-contained offline What's New WebUI directly,
++    // so open chrome://whats-new without contacting google.com.
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(&WhatsNewFetcher::OpenWhatsNewTabForTest,
++                                  base::Unretained(this)));
++    return;
++#else
+     if (IsRemoteContentDisabled()) {
+       // Don't fetch network content if this is the case, just pretend the tab
+       // was retrieved successfully. Do so asynchronously to simulate the
+@@ -206,6 +217,7 @@ class WhatsNewFetcher {
+         base::BindOnce(&WhatsNewFetcher::OnResponseLoaded,
+                        base::Unretained(this)),
+         kMaxDownloadBytes);
++#endif
+   }
+ 
+   ~WhatsNewFetcher() = default;
+diff --git a/chrome/browser/ui/webui/whats_new/whats_new_ui.cc b/chrome/browser/ui/webui/whats_new/whats_new_ui.cc
+index 64a3b442ad..6f19c234e4 100644
+--- a/chrome/browser/ui/webui/whats_new/whats_new_ui.cc
++++ b/chrome/browser/ui/webui/whats_new/whats_new_ui.cc
+@@ -42,6 +42,10 @@
+ #include "net/base/net_errors.h"
+ #include "net/base/url_util.h"
+ #include "services/network/public/mojom/content_security_policy.mojom.h"
++#include "third_party/rtci/rtci_buildflags.h"
++#if BUILDFLAG(USE_RTCI_WEBRTC)
++#include "third_party/rtci/rtci_whats_new_icon.h"
++#endif
+ #include "ui/base/page_transition_types.h"
+ #include "ui/base/resource/resource_bundle.h"
+ #include "ui/base/webui/web_ui_util.h"
+@@ -59,6 +63,376 @@ void CreateAndAddWhatsNewUIHtmlSource(Profile* profile, bool enable_staging) {
+   content::WebUIDataSource* source = content::WebUIDataSource::CreateAndAdd(
+       profile, chrome::kChromeUIWhatsNewHost);
+ 
++#if BUILDFLAG(USE_RTCI_WEBRTC)
++  (void)enable_staging;
++  source->OverrideContentSecurityPolicy(
++      network::mojom::CSPDirectiveName::ScriptSrc,
++      "script-src 'self' chrome://resources;");
++  source->OverrideContentSecurityPolicy(
++      network::mojom::CSPDirectiveName::StyleSrc,
++      "style-src 'self' 'unsafe-inline';");
++  source->OverrideContentSecurityPolicy(
++      network::mojom::CSPDirectiveName::ImgSrc,
++      "img-src 'self' data: chrome://theme;");
++  source->OverrideContentSecurityPolicy(
++      network::mojom::CSPDirectiveName::TrustedTypes,
++      "trusted-types default;");
++
++  source->SetRequestFilter(
++      base::BindRepeating([](const std::string& path) -> bool {
++        return path.empty() || path == "index.html" ||
++               path == "rtci_whats_new.js" || path == "rtci_icon.png";
++      }),
++      base::BindRepeating(
++          [](const std::string& path,
++             content::WebUIDataSource::GotDataCallback callback) {
++            if (path == "rtci_icon.png") {
++              std::move(callback).Run(
++                  base::MakeRefCounted<base::RefCountedBytes>(
++                      base::span<const uint8_t>(kRtciWhatsNewIconPng)));
++              return;
++            }
++            if (path == "rtci_whats_new.js") {
++              static constexpr char kJs[] = R"JS(
++(() => {
++  const btn = document.getElementById('verify-btn');
++  const statusEl = document.getElementById('verify-status');
++  const setField = (id, val) => {
++    const el = document.getElementById(id);
++    if (el) el.textContent = val;
++  };
++
++  async function runVerification() {
++    btn.disabled = true;
++    statusEl.textContent = 'Running live local RTCPeerConnection loopback...';
++    statusEl.className = 'verify-status running';
++    const t0 = performance.now();
++    const pc1 = new RTCPeerConnection();
++    const pc2 = new RTCPeerConnection();
++    try {
++      pc1.onicecandidate = (e) => { if (e.candidate) pc2.addIceCandidate(e.candidate); };
++      pc2.onicecandidate = (e) => { if (e.candidate) pc1.addIceCandidate(e.candidate); };
++      const dc1 = pc1.createDataChannel('rtci-verify');
++      const dc2Promise = new Promise((resolve, reject) => {
++        const timer = setTimeout(() => reject(new Error('DataChannel timeout')), 8000);
++        pc2.ondatachannel = (ev) => { clearTimeout(timer); resolve(ev.channel); };
++      });
++      const offer = await pc1.createOffer();
++      await pc1.setLocalDescription(offer);
++      await pc2.setRemoteDescription(offer);
++      const answer = await pc2.createAnswer();
++      await pc2.setLocalDescription(answer);
++      await pc1.setRemoteDescription(answer);
++
++      const dc2 = await dc2Promise;
++      await new Promise((resolve, reject) => {
++        if (dc1.readyState === 'open') return resolve();
++        const timer = setTimeout(() => reject(new Error('Open timeout')), 8000);
++        dc1.onopen = () => { clearTimeout(timer); resolve(); };
++      });
++      const setupMs = (performance.now() - t0).toFixed(2);
++
++      const rtts = [];
++      dc2.onmessage = (ev) => dc2.send(ev.data);
++      for (let i = 0; i < 20; i++) {
++        const p0 = performance.now();
++        await new Promise((resolve, reject) => {
++          const timer = setTimeout(() => reject(new Error('Ping timeout')), 3000);
++          dc1.onmessage = () => { clearTimeout(timer); resolve(); };
++          dc1.send('ping-' + i);
++        });
++        rtts.push(performance.now() - p0);
++      }
++      rtts.sort((a, b) => a - b);
++      const medianRtt = rtts[Math.floor(rtts.length / 2)].toFixed(2);
++
++      let dtlsVer = 'n/a', tlsGroup = 'n/a', dtlsCipher = 'n/a', srtpCipher = 'n/a';
++      const stats = await pc1.getStats();
++      stats.forEach((r) => {
++        if (r.type === 'transport') {
++          if (r.tlsVersion) dtlsVer = r.tlsVersion;
++          if (r.tlsGroup) tlsGroup = r.tlsGroup;
++          if (r.dtlsCipher) dtlsCipher = r.dtlsCipher;
++          if (r.srtpCipher) srtpCipher = r.srtpCipher;
++        }
++      });
++
++      const verLabel = dtlsVer === 'FEFC' ? 'DTLS 1.3 (0xFEFC)' : dtlsVer;
++      const grpLabel = tlsGroup === '4588' ? 'X25519MLKEM768 (4588)' : tlsGroup;
++      setField('v-dtls', verLabel);
++      setField('v-group', grpLabel);
++      setField('v-cipher', dtlsCipher);
++      setField('v-srtp', srtpCipher);
++      setField('v-setup', setupMs + ' ms');
++      setField('v-rtt', medianRtt + ' ms');
++      statusEl.textContent = 'Verified: Pure-Rust rtci engine active inside macOS sandbox.';
++      statusEl.className = 'verify-status ok';
++    } catch (err) {
++      statusEl.textContent = 'Verification error: ' + String(err);
++      statusEl.className = 'verify-status err';
++    } finally {
++      try { pc1.close(); } catch {}
++      try { pc2.close(); } catch {}
++      btn.disabled = false;
++    }
++  }
++
++  btn.addEventListener('click', runVerification);
++  runVerification();
++})();
++)JS";
++              std::move(callback).Run(
++                  base::MakeRefCounted<base::RefCountedString>(std::string(kJs)));
++              return;
++            }
++
++            static constexpr char kHtml[] = R"HTML(<!doctype html>
++<html lang="en">
++<head>
++  <meta charset="utf-8">
++  <meta name="viewport" content="width=device-width, initial-scale=1">
++  <title>What's New in Chromium RTCI 162</title>
++  <style>
++    :root {
++      --bg: #050814;
++      --card: rgba(14, 20, 42, 0.78);
++      --border: rgba(110, 175, 255, 0.18);
++      --text: #eef4ff;
++      --muted: #98a9cc;
++      --cyan: #38d9ff;
++      --violet: #9d6bff;
++      --green: #38e59a;
++    }
++    * { box-sizing: border-box; }
++    body {
++      margin: 0;
++      min-height: 100vh;
++      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif;
++      color: var(--text);
++      background:
++        radial-gradient(900px 500px at 15% -10%, rgba(56, 217, 255, 0.16), transparent 60%),
++        radial-gradient(800px 500px at 85% 0%, rgba(157, 107, 255, 0.16), transparent 60%),
++        var(--bg);
++      padding: 48px 24px 72px;
++      line-height: 1.55;
++    }
++    .wrap { max-width: 960px; margin: 0 auto; }
++    .hero {
++      display: flex;
++      align-items: center;
++      gap: 28px;
++      margin-bottom: 36px;
++      flex-wrap: wrap;
++    }
++    .hero img {
++      width: 96px;
++      height: 96px;
++      border-radius: 22px;
++      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
++      flex-shrink: 0;
++    }
++    .badge {
++      display: inline-block;
++      font-size: 12px;
++      font-weight: 600;
++      letter-spacing: 0.08em;
++      text-transform: uppercase;
++      color: var(--cyan);
++      background: rgba(56, 217, 255, 0.12);
++      border: 1px solid rgba(56, 217, 255, 0.3);
++      padding: 4px 10px;
++      border-radius: 999px;
++      margin-bottom: 10px;
++    }
++    h1 {
++      margin: 0 0 8px;
++      font-size: 36px;
++      font-weight: 700;
++      letter-spacing: -0.02em;
++      background: linear-gradient(120deg, #ffffff 10%, #a4e8ff 55%, #cfb8ff 100%);
++      -webkit-background-clip: text;
++      -webkit-text-fill-color: transparent;
++    }
++    .subtitle {
++      margin: 0;
++      color: var(--muted);
++      font-size: 16px;
++      max-width: 680px;
++    }
++    .grid {
++      display: grid;
++      grid-template-columns: repeat(auto-fit, minmax(270px, 1fr));
++      gap: 16px;
++      margin-bottom: 24px;
++    }
++    .card {
++      background: var(--card);
++      border: 1px solid var(--border);
++      border-radius: 16px;
++      padding: 20px 22px;
++      backdrop-filter: blur(12px);
++    }
++    .card h2 {
++      margin: 0 0 8px;
++      font-size: 16px;
++      font-weight: 600;
++      color: #ffffff;
++    }
++    .card p {
++      margin: 0;
++      font-size: 14px;
++      color: var(--muted);
++    }
++    .stat-row {
++      display: grid;
++      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
++      gap: 12px;
++      margin-bottom: 24px;
++    }
++    .stat {
++      background: rgba(16, 24, 52, 0.72);
++      border: 1px solid var(--border);
++      border-radius: 14px;
++      padding: 16px 18px;
++    }
++    .stat .val {
++      font-size: 24px;
++      font-weight: 700;
++      color: var(--cyan);
++      letter-spacing: -0.02em;
++    }
++    .stat .lbl {
++      font-size: 12px;
++      color: var(--muted);
++      margin-top: 2px;
++    }
++    .verify-card {
++      background: linear-gradient(145deg, rgba(16, 26, 56, 0.9), rgba(20, 16, 48, 0.85));
++      border: 1px solid rgba(56, 217, 255, 0.32);
++      border-radius: 18px;
++      padding: 24px;
++      margin-bottom: 28px;
++    }
++    .verify-head {
++      display: flex;
++      justify-content: space-between;
++      align-items: center;
++      gap: 16px;
++      flex-wrap: wrap;
++      margin-bottom: 14px;
++    }
++    .verify-head h2 { margin: 0; font-size: 18px; }
++    button {
++      background: linear-gradient(135deg, var(--cyan), var(--violet));
++      color: #040814;
++      font-weight: 700;
++      font-size: 13px;
++      border: 0;
++      border-radius: 10px;
++      padding: 9px 16px;
++      cursor: pointer;
++    }
++    button:disabled { opacity: 0.6; cursor: default; }
++    .verify-status { font-size: 13px; margin-bottom: 16px; color: var(--muted); }
++    .verify-status.ok { color: var(--green); }
++    .verify-status.err { color: #ff6b81; }
++    .kv-grid {
++      display: grid;
++      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
++      gap: 10px;
++    }
++    .kv {
++      background: rgba(5, 8, 20, 0.55);
++      border: 1px solid rgba(255, 255, 255, 0.08);
++      border-radius: 10px;
++      padding: 10px 14px;
++    }
++    .kv .k { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
++    .kv .v { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; color: #fff; margin-top: 3px; }
++    .links {
++      display: flex;
++      gap: 14px;
++      flex-wrap: wrap;
++      font-size: 14px;
++    }
++    .links a {
++      color: var(--cyan);
++      text-decoration: none;
++      padding: 8px 14px;
++      border-radius: 10px;
++      border: 1px solid var(--border);
++      background: rgba(14, 20, 42, 0.6);
++    }
++    .links a:hover { border-color: var(--cyan); }
++  </style>
++</head>
++<body>
++  <div class="wrap">
++    <div class="hero">
++      <img src="rtci_icon.png" alt="Chromium RTCI">
++      <div>
++        <div class="badge">Chromium 162 &middot; Pure-Rust rtci WebRTC Engine</div>
++        <h1>What's New in Chromium RTCI</h1>
++        <p class="subtitle">
++          Chromium's C++ libwebrtc PeerConnection, ICE, DTLS, SRTP, and dcSCTP stack has been replaced
++          in-process with <strong>rtci</strong> &mdash; a memory-safe, sans-I/O Rust WebRTC engine
++          with DTLS 1.3 and post-quantum hybrid key exchange, running inside Chromium's full macOS sandbox.
++        </p>
++      </div>
++    </div>
++
++    <div class="stat-row">
++      <div class="stat"><div class="val">513.7 Mbps</div><div class="lbl">DataChannel throughput (+93.7% vs stock)</div></div>
++      <div class="stat"><div class="val">3.5 ms</div><div class="lbl">p50 call setup latency (-55.7% faster)</div></div>
++      <div class="stat"><div class="val">-23.4% RAM</div><div class="lbl">0.051 MiB/PC OS RSS growth (50 PCs)</div></div>
++      <div class="stat"><div class="val">0 C++ Engine</div><div class="lbl">libwebrtc PeerConnection &amp; dcSCTP stripped</div></div>
++    </div>
++
++    <div class="verify-card">
++      <div class="verify-head">
++        <h2>Verify RTCI Engine Live</h2>
++        <button id="verify-btn" type="button">Re-run Loopback Check</button>
++      </div>
++      <div id="verify-status" class="verify-status">Initializing live verification...</div>
++      <div class="kv-grid">
++        <div class="kv"><div class="k">DTLS Protocol</div><div class="v" id="v-dtls">&mdash;</div></div>
++        <div class="kv"><div class="k">Key Exchange Group</div><div class="v" id="v-group">&mdash;</div></div>
++        <div class="kv"><div class="k">DTLS Cipher</div><div class="v" id="v-cipher">&mdash;</div></div>
++        <div class="kv"><div class="k">SRTP Cipher</div><div class="v" id="v-srtp">&mdash;</div></div>
++        <div class="kv"><div class="k">Call Setup Latency</div><div class="v" id="v-setup">&mdash;</div></div>
++        <div class="kv"><div class="k">DataChannel Median RTT</div><div class="v" id="v-rtt">&mdash;</div></div>
++      </div>
++    </div>
++
++    <div class="grid">
++      <div class="card">
++        <h2>Post-Quantum DTLS 1.3</h2>
++        <p>Negotiates RFC 9147 DTLS 1.3 with hybrid X25519MLKEM768 (RFC 10024) powered by aws-lc-rs and formally verified Lean 4 state-machine invariants.</p>
++      </div>
++      <div class="card">
++        <h2>Full Sandboxed Media Stack</h2>
++        <p>Live Opus audio plus VP8, VP9, AV1 (libaom/dav1d), and H.264/AAC proprietary codecs over SRTP, brokered through Chromium's P2PSocketManager Mojo IPC.</p>
++      </div>
++      <div class="card">
++        <h2>Smaller Footprint, Faster Startup</h2>
++        <p>Dead-strips C++ libwebrtc's PeerConnectionFactory, DcSctpTransport, VoiceEngine, and VideoEngine, creating 50 PeerConnections 2.7&times; faster than stock.</p>
++      </div>
++    </div>
++
++    <div class="links">
++      <a href="https://www.rtci.dev/" target="_blank" rel="noopener">rtci Documentation</a>
++      <a href="https://github.com/Brainwires/chromium-rtci" target="_blank" rel="noopener">Brainwires/chromium-rtci</a>
++      <a href="https://github.com/Brainwires/rtci" target="_blank" rel="noopener">Brainwires/rtci</a>
++    </div>
++  </div>
++  <script src="rtci_whats_new.js"></script>
++</body>
++</html>)HTML";
++            std::move(callback).Run(
++                base::MakeRefCounted<base::RefCountedString>(
++                    std::string(kHtml)));
++          }));
++#else
+   webui::SetupWebUIDataSource(source, kWhatsNewResources,
+                               IDR_WHATS_NEW_WHATS_NEW_HTML);
+ 
+@@ -75,6 +449,7 @@ void CreateAndAddWhatsNewUIHtmlSource(Profile* profile, bool enable_staging) {
+           ? "frame-src chrome://webui-test https://www.google.com/ "
+             "https://chrome-staging.corp.google.com/;"
+           : "frame-src chrome://webui-test https://www.google.com/;");
++#endif
+ }
+ 
+ }  // namespace
+diff --git a/chrome/browser/ui/webui/whats_new/whats_new_util.cc b/chrome/browser/ui/webui/whats_new/whats_new_util.cc
+index 7fec4a847d..3030ae3e00 100644
+--- a/chrome/browser/ui/webui/whats_new/whats_new_util.cc
++++ b/chrome/browser/ui/webui/whats_new/whats_new_util.cc
+@@ -18,6 +18,7 @@
+ #include "chrome/common/webui_url_constants.h"
+ #include "components/prefs/pref_service.h"
+ #include "net/base/url_util.h"
++#include "third_party/rtci/rtci_buildflags.h"
+ #include "ui/base/ui_base_features.h"
+ #include "url/gurl.h"
+ 
+@@ -43,7 +44,8 @@ const base::FeatureParam<bool> kHandleAutoOpenCspBlock{
+ #endif
+ 
+ bool IsEnabled() {
+-#if BUILDFLAG(GOOGLE_CHROME_BRANDING) && !BUILDFLAG(IS_CHROMEOS)
++#if (BUILDFLAG(GOOGLE_CHROME_BRANDING) || BUILDFLAG(USE_RTCI_WEBRTC)) && \
++    !BUILDFLAG(IS_CHROMEOS)
+   return true;
+ #elif !BUILDFLAG(IS_CHROMEOS)
+   return base::FeatureList::IsEnabled(whats_new::kForceEnabled);

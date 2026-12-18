@@ -157,6 +157,7 @@ RtciCrStatus rtci_cr_dc_send(RtciCrPeerConnection* pc,
                              size_t len,
                              bool is_binary);
 RtciCrStatus rtci_cr_dc_close(RtciCrPeerConnection* pc, uint32_t dc_id);
+uint64_t rtci_cr_dc_buffered_amount(RtciCrPeerConnection* pc, uint32_t dc_id);
 
 /* RTP transceivers and packet injection (returns >= 0 transceiver_id or -(RtciCrStatus)). */
 int64_t rtci_cr_pc_add_transceiver(RtciCrPeerConnection* pc,

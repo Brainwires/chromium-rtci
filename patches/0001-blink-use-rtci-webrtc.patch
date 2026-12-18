@@ -1,0 +1,63 @@
+diff --git a/third_party/blink/renderer/modules/peerconnection/BUILD.gn b/third_party/blink/renderer/modules/peerconnection/BUILD.gn
+index 4ff278322e..ee21ceed6c 100644
+--- a/third_party/blink/renderer/modules/peerconnection/BUILD.gn
++++ b/third_party/blink/renderer/modules/peerconnection/BUILD.gn
+@@ -197,6 +197,7 @@ blink_modules_sources("peerconnection") {
+     "//third_party/blink/renderer/modules/mediastream",
+     "//third_party/blink/renderer/modules/permissions",
+     "//third_party/blink/renderer/modules/webrtc",
++    "//third_party/rtci:rtci_peer_connection",
+   ]
+ 
+   allow_circular_includes_from =
+diff --git a/third_party/blink/renderer/modules/peerconnection/DEPS b/third_party/blink/renderer/modules/peerconnection/DEPS
+index 5a8821b2a5..31284bbd1a 100644
+--- a/third_party/blink/renderer/modules/peerconnection/DEPS
++++ b/third_party/blink/renderer/modules/peerconnection/DEPS
+@@ -40,6 +40,7 @@ include_rules = [
+     "+services/network/public/cpp/features.h",
+     "+services/network/public/cpp/ip_address_space_util.h",
+     "+services/metrics/public/cpp/ukm_builders.h",
++    "+third_party/rtci",
+ ]
+ 
+ specific_include_rules = {
+diff --git a/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc b/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc
+index 40fae35525..224001ec57 100644
+--- a/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc
++++ b/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc
+@@ -104,6 +104,10 @@
+ #include "third_party/blink/renderer/platform/wtf/cross_thread_functional.h"
+ #include "third_party/blink/renderer/platform/wtf/functional.h"
+ #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
++#include "third_party/rtci/rtci_buildflags.h"
++#if BUILDFLAG(USE_RTCI_WEBRTC)
++#include "third_party/rtci/rtci_peer_connection_impl.h"
++#endif
+ #include "third_party/webrtc/api/async_dns_resolver.h"
+ #include "third_party/webrtc/api/create_modular_peer_connection_factory.h"
+ #include "third_party/webrtc/api/enable_media.h"
+@@ -988,6 +992,15 @@ PeerConnectionDependencyFactory::CreatePeerConnection(
+     return nullptr;
+   }
+ 
++#if BUILDFLAG(USE_RTCI_WEBRTC)
++  auto rtci_pc_or_error = rtci_chromium::CreateRtciPeerConnection(
++      config, observer, GetSignalingThread(), std::move(tracer));
++  if (rtci_pc_or_error.ok()) {
++    return rtci_pc_or_error.value();
++  }
++  ThrowExceptionFromRTCError(rtci_pc_or_error.error(), exception_state);
++  return nullptr;
++#else
+   webrtc::PeerConnectionDependencies dependencies(observer);
+   dependencies.tracer = std::move(tracer);
+   // |web_frame| may be null in tests, e.g. if
+@@ -1007,6 +1020,7 @@ PeerConnectionDependencyFactory::CreatePeerConnection(
+     ThrowExceptionFromRTCError(pc_or_error.error(), exception_state);
+     return nullptr;
+   }
++#endif
+ }
+ 
+ std::unique_ptr<webrtc::PortAllocator>

@@ -554,7 +554,9 @@ fn build_peer_connection(cfg: &BridgeConfigJson) -> Result<(RTCPeerConnection, P
         let mdns = cfg.mdns_sockets.unwrap_or(!all_loopback);
         PeerDriverConfig::on(addrs).with_mdns_sockets(mdns)
     } else {
-        let mut dc = PeerDriverConfig::on_interfaces(AddressSelection::default());
+        let mut dc = PeerDriverConfig::on_interfaces(
+            AddressSelection::default().with_loopback_when_alone(true),
+        );
         if let Some(mdns) = cfg.mdns_sockets {
             dc = dc.with_mdns_sockets(mdns);
         }
@@ -1365,6 +1367,33 @@ pub unsafe extern "C" fn rtci_cr_dc_close(
             Err(status) => status,
         }
     })
+}
+
+/// Returns the number of queued outbound bytes on data channel `dc_id` (0 if closed/not found).
+///
+/// # Safety
+/// `pc` must be a valid pointer from [`rtci_cr_pc_create`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rtci_cr_dc_buffered_amount(
+    pc: *mut RtciCrPeerConnection,
+    dc_id: u32,
+) -> u64 {
+    clear_last_error();
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        if pc.is_null() {
+            set_last_error("null pointer for `pc`");
+            return 0u64;
+        }
+        // SAFETY: Caller guarantees `pc` is valid.
+        let pc_ref = unsafe { &*pc };
+        call_on_peer(&pc_ref.handle, move |d| {
+            d.pc_mut()
+                .data_channel(dc_id as RTCDataChannelId)
+                .map_or(0, |dc| dc.buffered_amount())
+        })
+        .unwrap_or(0)
+    }));
+    res.unwrap_or(0)
 }
 
 /// Adds an audio or video RTP transceiver and returns its non-negative ID (`>= 0`), or `-status` on error.

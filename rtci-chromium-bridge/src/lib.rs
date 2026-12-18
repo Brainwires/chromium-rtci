@@ -14,6 +14,7 @@
 
 use bytes::BytesMut;
 use rtci::data_channel::{RTCDataChannelId, RTCDataChannelInit};
+use rtci::peer_connection::certificate::{RTCCertificate, RTCCertificateParams};
 use rtci::peer_connection::configuration::interceptor_registry::register_default_interceptors;
 use rtci::peer_connection::configuration::media_engine::MediaEngine;
 use rtci::peer_connection::configuration::setting_engine::SettingEngineBuilder;
@@ -980,6 +981,10 @@ unsafe impl Sync for SendUserData {}
 pub struct RtciCrFactory {
     runtime: tokio::runtime::Runtime,
     rtci_runtime: Arc<TokioRuntime>,
+    /// Cached ECDSA P-256 DTLS certificate reused across PeerConnections created
+    /// with default config (matches Chromium's per-origin certificate caching and
+    /// eliminates per-PC keygen/X.509 signing CPU + heap overhead).
+    default_certificate: Option<RTCCertificate>,
 }
 
 /// Opaque peer connection handle backed by `rtci` + `rtci_stream_driver::PeerDriver`.
@@ -1032,6 +1037,7 @@ impl Default for IceServerUrls {
 fn build_peer_connection(
     cfg: &BridgeConfigJson,
     use_socket_broker: bool,
+    default_cert: Option<&RTCCertificate>,
 ) -> Result<(RTCPeerConnection, PeerDriverConfig), String> {
     let profile = match cfg.profile.as_deref().unwrap_or("chrome") {
         "chrome" => BehaviourProfile::Chrome,
@@ -1063,6 +1069,9 @@ fn build_peer_connection(
         .map_err(|e| format!("register_default_interceptors failed: {e}"))?;
 
     let mut rtc_cfg = RTCConfigurationBuilder::new();
+    if let Some(cert) = default_cert {
+        rtc_cfg = rtc_cfg.with_certificates(vec![cert.clone()]);
+    }
     if !cfg.ice_servers.is_empty() {
         let mut servers = Vec::with_capacity(cfg.ice_servers.len());
         for s in &cfg.ice_servers {
@@ -1315,10 +1324,19 @@ pub extern "C" fn rtci_cr_factory_create() -> *mut RtciCrFactory {
             .build()
             .map_err(|e| format!("failed to build Tokio runtime: {e}"))?;
         let rtci_runtime = Arc::new(TokioRuntime::with_handle(runtime.handle().clone()));
+        let default_certificate = rtci::crypto::default_provider().ok().and_then(|provider| {
+            RTCCertificate::generate(
+                provider.crypto(),
+                rtci::crypto::SignatureScheme::EcdsaP256Sha256,
+                RTCCertificateParams::new(vec!["WebRTC".to_owned()]),
+            )
+            .ok()
+        });
         FACTORIES_ACTIVE.fetch_add(1, Ordering::Relaxed);
         Ok::<_, String>(Box::into_raw(Box::new(RtciCrFactory {
             runtime,
             rtci_runtime,
+            default_certificate,
         })))
     }));
 
@@ -1427,7 +1445,11 @@ pub unsafe extern "C" fn rtci_cr_pc_create_ex(
         };
 
         let use_socket_broker = !socket_ops.is_null();
-        let (pc, mut driver_cfg) = match build_peer_connection(&cfg, use_socket_broker) {
+        let (pc, mut driver_cfg) = match build_peer_connection(
+            &cfg,
+            use_socket_broker,
+            factory_ref.default_certificate.as_ref(),
+        ) {
             Ok(pair) => pair,
             Err(e) => {
                 set_last_error(e);

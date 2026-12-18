@@ -1084,18 +1084,18 @@ function renderMarkdownReport(report: HeadToHeadReport): string {
     lines.push("> links directly inside Blink's `RTCPeerConnectionHandler`).");
     lines.push("");
   } else {
-    lines.push("> **Architecture Note (Native Zero-IPC Phase 3 — Sandboxed `P2PSocketManager`, Opus/VP8, `libwebrtc` Engine Stripped):**");
+    lines.push("> **Architecture Note (Native Zero-IPC Phase 4 — Sandboxed `P2PSocketManager`, Opus + VP8/VP9/AV1/H.264, `libwebrtc` Stripped, Fat-LTO `N_PEXT`):**");
     lines.push("> Both binaries are built from the exact same Chromium 162 source tree (`is_debug = false`, `dcheck_always_on = false`),");
     lines.push("> differing only by the GN flag `use_rtci_webrtc = false` (stock `libwebrtc`) vs `use_rtci_webrtc = true` (native in-process");
-    lines.push("> ThinLTO Rust `librtci_chromium_bridge.a` wired directly into Blink's `PeerConnectionDependencyFactory`).");
+    lines.push("> Fat-LTO `opt-level=3` / `panic=\"abort\"` / `N_PEXT`-hidden Rust `librtci_chromium_bridge.a` wired directly into Blink's");
+    lines.push("> `PeerConnectionDependencyFactory`, with zero `ring`/`rtci-ring` duplication).");
     lines.push("> All 5 suites exercise the real zero-IPC Rust `rtci` engine end-to-end under Chromium's real macOS Seatbelt sandbox:");
-    lines.push("> ICE (`with_one_per_family(true)`) + DTLS 1.3 (`FEFC`) + Post-Quantum `X25519MLKEM768` (`4588`) + SCTP DataChannels +");
-    lines.push("> real Blink Opus audio & VP8 video encode/decode pipelines over SRTP, with all UDP/DNS traffic brokered through");
-    lines.push("> `network::mojom::P2PSocketManager` Mojo IPC. `PeerConnectionDependencyFactory::InitializeSignalingThread` instantiates");
-    lines.push("> `CreateRtciPeerConnectionFactory()` instead of `webrtc::EnableMedia` + `webrtc::CreateModularPeerConnectionFactory`, so");
-    lines.push("> `ld64.lld -Wl,-dead_strip` removes C++ `libwebrtc`'s PeerConnectionFactory, `DcSctpTransport`, `WebRtcVoiceEngine`,");
-    lines.push("> `WebRtcVideoEngine`, and `RtcEventLogFactory` from `Content Shell Framework` (-8.26 MiB vs Phase 2; remaining delta vs");
-    lines.push("> Stock is `aws-lc-rs`/Rust stdlib bundled alongside Chromium's BoringSSL).");
+    lines.push("> ICE (single default-route Mojo `P2PSocket` + 4 KiB double-buffered `RecvSlab`) + DTLS 1.3 (`FEFC`) + Post-Quantum `X25519MLKEM768` (`4588`) +");
+    lines.push("> cached factory ECDSA P-256 cert + SCTP DataChannels + real Blink Opus audio & VP8/VP9/AV1/H.264 video encode/decode pipelines.");
+    lines.push("> `PeerConnectionDependencyFactory::InitializeSignalingThread` instantiates `CreateRtciPeerConnectionFactory()` instead of");
+    lines.push("> `webrtc::EnableMedia` + `webrtc::CreateModularPeerConnectionFactory`, so `ld64.lld -Wl,-dead_strip` removes C++ `libwebrtc`'s");
+    lines.push("> PeerConnectionFactory, `DcSctpTransport`, `WebRtcVoiceEngine`, `WebRtcVideoEngine`, and `RtcEventLogFactory`");
+    lines.push("> (`-17.6 MiB` vs Phase 2; `LC_DYLD_EXPORTS_TRIE` smaller than Stock).");
     lines.push("");
   }
 

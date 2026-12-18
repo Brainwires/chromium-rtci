@@ -109,30 +109,30 @@ Reports are written to `bench/results/latest.md`, `bench/results/latest.json`, a
 
 ## 4. Measured Head-to-Head Results (Chromium 162, macOS aarch64, Sandboxed `--sandbox`)
 
-Both binaries are compiled from the exact same Chromium `162.0.8225.0` release source tree (`is_debug = false`, `dcheck_always_on = false`), differing only by the GN flag `use_rtci_webrtc = false` (`ContentShell-Stock.app`) vs `use_rtci_webrtc = true` (`ContentShell-Rtci.app`, linking ThinLTO `librtci_chromium_bridge.a` directly in-process inside Blink's `PeerConnectionDependencyFactory`).
+Both binaries are compiled from the exact same Chromium `162.0.8225.0` release source tree (`is_debug = false`, `dcheck_always_on = false`), differing only by the GN flag `use_rtci_webrtc = false` (`ContentShell-Stock.app`) vs `use_rtci_webrtc = true` (`ContentShell-Rtci.app`, linking Fat-LTO `opt-level=3` / `panic="abort"` / `N_PEXT`-hidden `librtci_chromium_bridge.a` directly in-process inside Blink's `PeerConnectionDependencyFactory`, with zero `ring`/`rtci-ring` duplication).
 
 Both runs execute with **Chromium's real macOS Seatbelt renderer sandbox enabled (`--sandbox`)**:
-- All UDP sockets, interface enumeration (`with_one_per_family(true)`), and DNS resolution route through Chromium's **`network::mojom::P2PSocketManager` Mojo IPC** (`IpcPacketSocketFactory` + `IpcNetworkManager` → `ChromiumP2pRuntime`).
-- Live **Opus audio** (`CreateWebrtcAudioEncoderFactory` / `CreateWebrtcAudioDecoderFactory`) and **VP8 video** (`CreateWebrtcVideoEncoderFactory` / `CreateWebrtcVideoDecoderFactory`) encode/decode pipelines run end-to-end over `rtci` SRTP (verified simultaneously on one sandboxed `RTCPeerConnection` with `pc2.ontrack` firing for both `["audio", "video"]`, 98/98 Opus packets, 387/387 VP8 packets / 58/58 frames, and DataChannel delivery at 0% loss).
-- `PeerConnectionDependencyFactory::InitializeSignalingThread` instantiates `CreateRtciPeerConnectionFactory()` instead of `webrtc::EnableMedia` + `webrtc::CreateModularPeerConnectionFactory`, so `ld64.lld -Wl,-dead_strip` removes C++ `libwebrtc`'s PeerConnectionFactory (`2 → 0`), `DcSctpTransport` (`71 → 0`), `WebRtcVoiceEngine` (`30 → 0`), `WebRtcVideoEngine` (`19 → 0`), and `RtcEventLogFactory` (`4 → 0`) from `Content Shell Framework` (**-8.26 MiB** vs Phase 2).
+- All UDP sockets (single primary default-route Mojo `P2PSocket` + 4 KiB double-buffered `RecvSlab`), interface enumeration, and DNS resolution route through Chromium's **`network::mojom::P2PSocketManager` Mojo IPC** (`IpcPacketSocketFactory` + `IpcNetworkManager` → `ChromiumP2pRuntime`), with a cached factory-level ECDSA P-256 `RTCCertificate`.
+- Live **Opus audio** (`CreateWebrtcAudioEncoderFactory` / `CreateWebrtcAudioDecoderFactory`) and multi-codec **VP8 (RFC 7741)**, **VP9 (RFC 9628)**, **AV1 (RTP OBU Aggregation Header, `libaom` → `dav1d`)**, and **H.264 (RFC 6184 Single NAL / STAP-A / FU-A)** video pipelines run end-to-end over `rtci` SRTP (verified simultaneously with `pc2.ontrack` firing for `["audio", "video"]`: VP8 `45/45`, VP9 `39/39`, AV1 `44/44` frames, plus Opus audio at 0% loss).
+- `PeerConnectionDependencyFactory::InitializeSignalingThread` instantiates `CreateRtciPeerConnectionFactory()` instead of `webrtc::EnableMedia` + `webrtc::CreateModularPeerConnectionFactory`, so `ld64.lld -Wl,-dead_strip` removes C++ `libwebrtc`'s PeerConnectionFactory (`2 → 0`), `DcSctpTransport` (`71 → 0`), `WebRtcVoiceEngine` (`30 → 0`), `WebRtcVideoEngine` (`19 → 0`), and `RtcEventLogFactory` (`4 → 0`) from `Content Shell Framework` (**-17.77 MiB** vs Phase 2; `LC_DYLD_EXPORTS_TRIE` `90,752 B` — smaller than Stock's `91,128 B`!).
 
 Full report: [`bench/results/native-chromium162-stock-vs-rtci.md`](bench/results/native-chromium162-stock-vs-rtci.md) ([JSON](bench/results/native-chromium162-stock-vs-rtci.json)).
 
-| Benchmark (DTLS 1.3 `FEFC` + PQ `X25519MLKEM768` `4588`, Sandboxed `P2PSocketManager`) | Stock Chromium 162 (`libwebrtc`) | `chromium-rtci 162` (Phase 3) | Delta |
+| Benchmark (DTLS 1.3 `FEFC` + PQ `X25519MLKEM768` `4588`, Sandboxed `P2PSocketManager`) | Stock Chromium 162 (`libwebrtc`) | `chromium-rtci 162` (Phase 4) | Delta |
 | --- | ---: | ---: | --- |
-| **Call Setup Latency — Min** (20 calls) | 8.3 ms | **4.6 ms** | **-44.6% (1.80× faster)** |
-| **Call Setup Latency — p50** (20 calls) | 13.9 ms | **5.1 ms** | **-63.3% (2.73× faster)** |
-| **Call Setup Latency — p95** (20 calls) | 31.5 ms | **6.7 ms** | **-78.7% (4.70× faster)** |
-| **Call Setup Latency — p99** (20 calls) | 47.8 ms | **7.4 ms** | **-84.5% (6.46× faster tail)** |
-| **Call Setup Latency — Mean** (20 calls) | 16.77 ms | **5.42 ms** | **-67.7% (3.10× faster)** |
-| **DataChannel Bulk Throughput** (10 MiB, 16 KiB chunks) | 254.28 Mbps | **496.07 Mbps** | **+95.1% (1.95× faster)** |
-| **DataChannel Bulk Elapsed** (10 MiB) | 329.9 ms | **169.1 ms** | **-48.7%** |
-| **DataChannel Ping-Pong Max RTT** (500× 64 B) | 2.0 ms | **1.5 ms** | **-25.0% (p95/p99 0.2/0.3 ms parity)** |
-| **Live VP8 Video — 1 stream × 4s** (Encode / Decode / Lost) | 22 / 23 fps (0 lost) | **23 / 23 fps (0 lost)** | **+4.5% encode FPS** |
-| **Live VP8 Video — 4 streams × 4s** (Encode / Decode / Lost) | 30.5 / 30.0 fps (0 lost) | **30.0 / 30.0 fps (0 lost)** | **-47.2% jitter (0.264 vs 0.500 ms)** |
-| **Live VP8 Video — 8 streams × 4s** (Encode / Decode / Lost) | 29.75 / 29.88 fps (0 lost) | **29.5 / 29.38 fps (0 lost)** | **Full 8-stream 30fps parity (0 lost)** |
-| **50-PC Creation Batch** (25 → 50 tier) | 29.6 ms | **16.7 ms** | **-43.6% (1.77× faster)** |
-| **Net OS RSS Growth** (0 → 50 PCs, `with_one_per_family(true)`) | +3.28 MiB (0.066 MiB/PC) | **+5.29 MiB (0.106 MiB/PC)** | **-83.0% vs Phase 2 (+31.11 MiB)** |
-| **Framework Binary Size** *(`libwebrtc` engine stripped + ThinLTO)* | 299.76 MiB | **316.38 MiB** | **-8.26 MiB vs Phase 2** *(+5.5% vs Stock)* |
+| **Call Setup Latency — Min** (20 calls) | 7.0 ms | **3.2 ms** | **-54.3% (2.19× faster)** |
+| **Call Setup Latency — p50** (20 calls) | 7.9 ms | **3.5 ms** | **-55.7% (2.26× faster)** |
+| **Call Setup Latency — p95** (20 calls) | 8.5 ms | **4.8 ms** | **-43.5% (1.77× faster)** |
+| **Call Setup Latency — p99** (20 calls) | 11.8 ms | **5.9 ms** | **-50.0% (2.00× faster tail)** |
+| **Call Setup Latency — Mean** (20 calls) | 8.03 ms | **3.79 ms** | **-52.8% (2.12× faster)** |
+| **DataChannel Bulk Throughput** (10 MiB, 16 KiB chunks) | 265.21 Mbps | **513.69 Mbps** | **+93.7% (1.94× faster)** |
+| **DataChannel Bulk Elapsed** (10 MiB) | 316.3 ms | **163.3 ms** | **-48.4%** |
+| **DataChannel Ping-Pong p50 / p95 / p99** (500× 64 B) | 0.1 / 0.2 / 0.3 ms | **0.1 / 0.2 / 0.3 ms** | **Exact parity** |
+| **DataChannel Ping-Pong Max RTT** (500× 64 B) | 2.1 ms | **0.8 ms** | **-61.9% (2.63× tighter tail)** |
+| **Live VP8 Video — 4 streams × 4s** (Encode / Decode / Lost) | 30.5 / 30.25 fps (0 lost) | **30.0 / 30.0 fps (0 lost)** | **Full 30fps parity (0 lost)** |
+| **Live VP8 Video — 8 streams × 4s** (Encode / Decode / Lost) | 30.25 / 30.0 fps (0 lost) | **29.38 / 29.38 fps (0 lost)** | **Full 8-stream 30fps parity (0 lost)** |
+| **50-PC Creation Batch** (25 → 50 tier) | 27.0 ms | **9.9 ms** | **-63.3% (2.73× faster)** |
+| **Net OS RSS Growth** (0 → 50 PCs, sandboxed) | +3.34 MiB (0.067 MiB/PC) | **+2.56 MiB (0.051 MiB/PC)** | **-23.4% LESS RAM than Stock (-91.8% vs Phase 2)** |
+| **Framework Binary Size** *(`libwebrtc` stripped + Fat-LTO `N_PEXT`)* | 299.76 MiB | **306.87 MiB** | **-17.77 MiB vs Phase 2** *(+2.4% vs Stock)* |
 
-> **Phase 4 Roadmap:** Defer per-PC socket/ICE initialization lazily until `setLocalDescription()` to beat Stock's idle `0.066 MiB/PC` RSS growth, wire Chromium's existing BoringSSL into `rtci`'s crypto backend (eliminating duplicate `aws-lc-rs`/`ring` staticlib weight to push `Content Shell Framework` *below* Stock's `299.76 MiB`), and add H.264/VP9/AV1 RTP packetizers alongside VP8 + Opus.
+> **Next Steps (Phase 5):** Wire Chromium's existing BoringSSL into `rtci-crypto` (eliminating the remaining `aws-lc-sys` staticlib so `Content Shell Framework` drops *below* Stock's `299.76 MiB`), add RTCP PLI/FIR/NACK/REMB feedback wiring to `RtciVideoSendPipeline`, and track upstream Chromium Gerrit CLs (e.g., [`patches/upstream-blink-remote-audio-source-null-check.patch`](patches/upstream-blink-remote-audio-source-null-check.patch)).

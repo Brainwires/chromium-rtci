@@ -1,0 +1,33 @@
+From: Brainwires <engineering@brainwires.studio>
+Subject: [PATCH] blink: Guard nullable AudioTrackInterface::GetSource() in InitializeRemoteAudioTrack
+
+`webrtc::AudioTrackInterface::GetSource()` returns a raw pointer that is
+permitted to be null on custom or mock `AudioTrackInterface` implementations
+(and `webrtc::AudioTrackInterface` does not guarantee non-nullness).
+`WebRtcMediaStreamTrackAdapter::InitializeRemoteAudioTrack()` currently
+dereferences `webrtc_audio_track->GetSource()->SetVolume(0)` unconditionally,
+causing a renderer `SIGSEGV` when `GetSource()` is null.
+
+Guard the `SetVolume(0)` call with a null check.
+
+---
+ .../peerconnection/webrtc_media_stream_track_adapter.cc       | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/third_party/blink/renderer/modules/peerconnection/webrtc_media_stream_track_adapter.cc b/third_party/blink/renderer/modules/peerconnection/webrtc_media_stream_track_adapter.cc
+index 1111111111111..2222222222222 100644
+--- a/third_party/blink/renderer/modules/peerconnection/webrtc_media_stream_track_adapter.cc
++++ b/third_party/blink/renderer/modules/peerconnection/webrtc_media_stream_track_adapter.cc
+@@ -271,7 +271,9 @@ void WebRtcMediaStreamTrackAdapter::InitializeRemoteAudioTrack(
+   // playout, its volume is set to that of the tag. Without this, we could end
+   // up playing out audio that's not attached to any tag, see:
+   // http://crbug.com/810848
+-  webrtc_audio_track->GetSource()->SetVolume(0);
++  if (webrtc::AudioSourceInterface* source = webrtc_audio_track->GetSource()) {
++    source->SetVolume(0);
++  }
+   remote_track_can_complete_initialization_.Signal();
+   PostCrossThreadTask(
+       *main_thread_, FROM_HERE,
+--
+2.47.0

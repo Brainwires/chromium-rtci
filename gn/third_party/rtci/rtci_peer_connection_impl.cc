@@ -13,6 +13,7 @@
 #include <cstring>
 #include <deque>
 #include <functional>
+#include <initializer_list>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -28,6 +29,7 @@
 #include "base/logging.h"
 #include "base/no_destructor.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/string_util.h"
 #include "base/synchronization/waitable_event.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool.h"
@@ -987,6 +989,38 @@ class RtciChromiumSocketBroker {
     std::vector<IfaceInfo> results;
     auto collect = [&]() {
       const auto nets = network_manager_->GetNetworks();
+      // Prefer a single primary default-route address (IPv4 first, IPv6
+      // fallback on IPv6-only hosts) so each PeerConnection opens 1 sandboxed
+      // Mojo P2PSocket instead of 2+, halving per-PC IPC + RecvSlab RSS.
+      webrtc::IPAddress default_ip;
+      bool have_default =
+          network_manager_->GetDefaultLocalAddress(AF_INET, &default_ip) &&
+          !default_ip.IsNil();
+      if (!have_default) {
+        have_default =
+            network_manager_->GetDefaultLocalAddress(AF_INET6, &default_ip) &&
+            !default_ip.IsNil();
+      }
+      if (have_default) {
+        const std::string ip_str = default_ip.ToString();
+        if (!ip_str.empty() && ip_str != "0.0.0.0" && ip_str != "::" &&
+            ip_str.rfind("fe80:", 0) != 0 && ip_str.rfind("FE80:", 0) != 0) {
+          std::string iface_name = "default0";
+          int32_t prefix_len = (default_ip.family() == AF_INET6) ? 64 : 24;
+          for (const webrtc::Network* net : nets) {
+            if (net && net->GetBestIP() == default_ip) {
+              iface_name = net->name();
+              prefix_len = static_cast<int32_t>(net->prefix_length());
+              break;
+            }
+          }
+          results.push_back(IfaceInfo{std::move(iface_name), ip_str, prefix_len});
+          return;
+        }
+      }
+      // Fallback: pick first non-link-local IPv4 interface, else first IPv6.
+      std::optional<IfaceInfo> first_v4;
+      std::optional<IfaceInfo> first_v6;
       for (const webrtc::Network* net : nets) {
         if (!net) {
           continue;
@@ -1000,9 +1034,18 @@ class RtciChromiumSocketBroker {
             ip_str.rfind("fe80:", 0) == 0 || ip_str.rfind("FE80:", 0) == 0) {
           continue;
         }
-        results.push_back(IfaceInfo{
-            net->name(), ip_str,
-            static_cast<int32_t>(net->prefix_length())});
+        IfaceInfo info{net->name(), ip_str,
+                       static_cast<int32_t>(net->prefix_length())};
+        if (ip.family() == AF_INET && !first_v4) {
+          first_v4 = std::move(info);
+        } else if (ip.family() == AF_INET6 && !first_v6) {
+          first_v6 = std::move(info);
+        }
+      }
+      if (first_v4) {
+        results.push_back(std::move(*first_v4));
+      } else if (first_v6) {
+        results.push_back(std::move(*first_v6));
       }
     };
     // Wait briefly (up to 150ms) if IpcNetworkManager hasn't received its
@@ -1903,7 +1946,190 @@ class RtciVideoTrack : public webrtc::VideoTrackInterface {
 };
 
 // ============================================================================
-// Video Send Pipeline: Blink VideoFrame -> VP8 VideoEncoder -> RFC 7741 RTP -> rtci
+// Multi-Codec Video RTP Helpers: VP8 (RFC 7741), VP9 (RFC 9628),
+// H.264 (RFC 6184), and AV1 (RTP Payload Format for AV1)
+// ============================================================================
+
+enum class RtciVideoCodecKind {
+  kVp8,
+  kVp9,
+  kH264,
+  kAv1,
+};
+
+uint8_t PayloadTypeForVideoCodec(RtciVideoCodecKind kind) {
+  switch (kind) {
+    case RtciVideoCodecKind::kVp8:
+      return 96;
+    case RtciVideoCodecKind::kVp9:
+      return 98;
+    case RtciVideoCodecKind::kH264:
+      return 102;
+    case RtciVideoCodecKind::kAv1:
+      return 41;
+  }
+  return 96;
+}
+
+RtciVideoCodecKind VideoCodecForPayloadType(uint8_t pt) {
+  switch (pt) {
+    case 98:
+    case 100:
+      return RtciVideoCodecKind::kVp9;
+    case 102:
+    case 108:
+    case 118:
+    case 119:
+    case 120:
+    case 121:
+    case 123:
+    case 125:
+    case 127:
+      return RtciVideoCodecKind::kH264;
+    case 41:
+    case 45:
+      return RtciVideoCodecKind::kAv1;
+    case 96:
+    default:
+      return RtciVideoCodecKind::kVp8;
+  }
+}
+
+std::optional<RtciVideoCodecKind> VideoCodecFromName(const std::string& name) {
+  std::string lower = base::ToLowerASCII(name);
+  if (lower == "vp8" || lower == "video/vp8") {
+    return RtciVideoCodecKind::kVp8;
+  }
+  if (lower == "vp9" || lower == "video/vp9") {
+    return RtciVideoCodecKind::kVp9;
+  }
+  if (lower == "h264" || lower == "video/h264") {
+    return RtciVideoCodecKind::kH264;
+  }
+  if (lower == "av1" || lower == "video/av1") {
+    return RtciVideoCodecKind::kAv1;
+  }
+  return std::nullopt;
+}
+
+webrtc::VideoCodecType ToWebRtcVideoCodecType(RtciVideoCodecKind kind) {
+  switch (kind) {
+    case RtciVideoCodecKind::kVp8:
+      return webrtc::kVideoCodecVP8;
+    case RtciVideoCodecKind::kVp9:
+      return webrtc::kVideoCodecVP9;
+    case RtciVideoCodecKind::kH264:
+      return webrtc::kVideoCodecH264;
+    case RtciVideoCodecKind::kAv1:
+      return webrtc::kVideoCodecAV1;
+  }
+  return webrtc::kVideoCodecVP8;
+}
+
+template <typename FactoryT>
+webrtc::SdpVideoFormat PickSupportedVideoFormat(FactoryT* factory,
+                                                RtciVideoCodecKind kind) {
+  const char* want = "VP8";
+  switch (kind) {
+    case RtciVideoCodecKind::kVp8:
+      want = "VP8";
+      break;
+    case RtciVideoCodecKind::kVp9:
+      want = "VP9";
+      break;
+    case RtciVideoCodecKind::kH264:
+      want = "H264";
+      break;
+    case RtciVideoCodecKind::kAv1:
+      want = "AV1";
+      break;
+  }
+  if (factory) {
+    const auto formats = factory->GetSupportedFormats();
+    if (kind == RtciVideoCodecKind::kH264) {
+      // Prefer Constrained Baseline / Baseline packetization-mode=1 first.
+      for (const auto& f : formats) {
+        if (base::EqualsCaseInsensitiveASCII(f.name, want)) {
+          auto pm = f.parameters.find("packetization-mode");
+          auto pid = f.parameters.find("profile-level-id");
+          if (pm != f.parameters.end() && pm->second == "1" &&
+              pid != f.parameters.end() &&
+              (pid->second.rfind("42e0", 0) == 0 ||
+               pid->second.rfind("4200", 0) == 0)) {
+            return f;
+          }
+        }
+      }
+    }
+    for (const auto& f : formats) {
+      if (base::EqualsCaseInsensitiveASCII(f.name, want)) {
+        return f;
+      }
+    }
+  }
+  switch (kind) {
+    case RtciVideoCodecKind::kVp8:
+      return webrtc::SdpVideoFormat::VP8();
+    case RtciVideoCodecKind::kVp9:
+      return webrtc::SdpVideoFormat::VP9Profile0();
+    case RtciVideoCodecKind::kH264:
+      return webrtc::SdpVideoFormat::H264();
+    case RtciVideoCodecKind::kAv1:
+      return webrtc::SdpVideoFormat::AV1Profile0();
+  }
+  return webrtc::SdpVideoFormat::VP8();
+}
+
+struct H264NalSpan {
+  const uint8_t* data;
+  size_t len;
+};
+
+// Splits an Annex-B H.264 bitstream (`00 00 01` or `00 00 00 01` start codes)
+// into raw NAL units without start-code prefixes.
+std::vector<H264NalSpan> SplitAnnexBNals(const uint8_t* data, size_t size) {
+  std::vector<H264NalSpan> nals;
+  size_t i = 0;
+  auto find_start = [&](size_t from, size_t* sc_len) -> size_t {
+    for (size_t p = from; p + 2 < size; ++p) {
+      if (data[p] == 0 && data[p + 1] == 0) {
+        if (data[p + 2] == 1) {
+          *sc_len = 3;
+          return p;
+        }
+        if (p + 3 < size && data[p + 2] == 0 && data[p + 3] == 1) {
+          *sc_len = 4;
+          return p;
+        }
+      }
+    }
+    return size;
+  };
+  size_t sc_len = 0;
+  size_t pos = find_start(0, &sc_len);
+  if (pos == size) {
+    if (size > 0) {
+      nals.push_back(H264NalSpan{data, size});
+    }
+    return nals;
+  }
+  i = pos + sc_len;
+  while (i < size) {
+    size_t next_sc_len = 0;
+    size_t next = find_start(i, &next_sc_len);
+    if (next > i) {
+      nals.push_back(H264NalSpan{data + i, next - i});
+    }
+    if (next >= size) {
+      break;
+    }
+    i = next + next_sc_len;
+  }
+  return nals;
+}
+
+// ============================================================================
+// Video Send Pipeline: Blink VideoFrame -> VP8/VP9/H.264/AV1 Encoder -> RTP -> rtci
 // ============================================================================
 
 class RtciVideoSendPipeline
@@ -1914,15 +2140,22 @@ class RtciVideoSendPipeline
       std::shared_ptr<SharedBridgeHandle> bridge,
       uint32_t transceiver_id,
       std::shared_ptr<webrtc::VideoEncoderFactory> encoder_factory,
-      webrtc::Environment env)
+      webrtc::Environment env,
+      RtciVideoCodecKind codec_kind = RtciVideoCodecKind::kVp8)
       : bridge_(std::move(bridge)),
         transceiver_id_(transceiver_id),
         encoder_factory_(std::move(encoder_factory)),
         env_(std::move(env)),
         encode_runner_(base::ThreadPool::CreateSequencedTaskRunner(
-            {base::MayBlock(), base::TaskPriority::USER_VISIBLE})) {}
+            {base::MayBlock(), base::TaskPriority::USER_VISIBLE})),
+        desired_codec_(codec_kind) {}
 
   ~RtciVideoSendPipeline() override { Stop(); }
+
+  void SetCodec(RtciVideoCodecKind kind) {
+    desired_codec_.store(kind, std::memory_order_release);
+    keyframe_requested_.store(true, std::memory_order_release);
+  }
 
   void Stop() {
     if (stopped_.exchange(true, std::memory_order_acq_rel)) {
@@ -2005,21 +2238,20 @@ class RtciVideoSendPipeline
     }
 
     constexpr size_t kMaxPayloadBytes = 1150;
-    constexpr uint8_t kVp8PayloadType = 96;
+    const RtciVideoCodecKind kind = configured_codec_;
+    const uint8_t pt = PayloadTypeForVideoCodec(kind);
     const uint8_t* payload = encoded_image.data();
     const size_t total = encoded_image.size();
     const uint32_t rtp_ts = encoded_image.RtpTimestamp();
+    const bool is_key =
+        (encoded_image._frameType == webrtc::VideoFrameType::kVideoFrameKey);
 
-    size_t offset = 0;
-    bool first = true;
-    while (offset < total) {
-      const size_t chunk = std::min(kMaxPayloadBytes, total - offset);
-      const bool last = (offset + chunk >= total);
+    auto send_rtp = [&](bool marker, const uint8_t* hdr_bytes, size_t hdr_len,
+                        const uint8_t* body, size_t body_len) {
       const uint16_t seq = seq_num_++;
-
-      std::vector<uint8_t> pkt(12 + 1 + chunk);
+      std::vector<uint8_t> pkt(12 + hdr_len + body_len);
       pkt[0] = 0x80;  // V=2, P=0, X=0, CC=0
-      pkt[1] = static_cast<uint8_t>((last ? 0x80u : 0x00u) | kVp8PayloadType);
+      pkt[1] = static_cast<uint8_t>((marker ? 0x80u : 0x00u) | (pt & 0x7Fu));
       pkt[2] = static_cast<uint8_t>((seq >> 8) & 0xFF);
       pkt[3] = static_cast<uint8_t>(seq & 0xFF);
       pkt[4] = static_cast<uint8_t>((rtp_ts >> 24) & 0xFF);
@@ -2030,24 +2262,93 @@ class RtciVideoSendPipeline
       pkt[9] = static_cast<uint8_t>((ssrc >> 16) & 0xFF);
       pkt[10] = static_cast<uint8_t>((ssrc >> 8) & 0xFF);
       pkt[11] = static_cast<uint8_t>(ssrc & 0xFF);
-      pkt[12] = first ? 0x10u : 0x00u;  // RFC 7741 VP8 descriptor: S=1 on first
-      std::memcpy(pkt.data() + 13, payload + offset, chunk);
+      if (hdr_len > 0) {
+        std::memcpy(pkt.data() + 12, hdr_bytes, hdr_len);
+      }
+      if (body_len > 0) {
+        std::memcpy(pkt.data() + 12 + hdr_len, body, body_len);
+      }
+      std::lock_guard<std::mutex> lock(bridge_->mutex);
+      if (bridge_->pc && !bridge_->closed) {
+        rtci_cr_pc_write_rtp(bridge_->pc, transceiver_id_, pkt.data(),
+                             pkt.size());
+      }
+    };
 
-      {
-        std::lock_guard<std::mutex> lock(bridge_->mutex);
-        if (bridge_->pc && !bridge_->closed) {
-          rtci_cr_pc_write_rtp(bridge_->pc, transceiver_id_, pkt.data(),
-                               pkt.size());
+    if (kind == RtciVideoCodecKind::kVp8) {
+      // RFC 7741 VP8 payload descriptor: 1 byte, S=1 (0x10) on first packet.
+      size_t offset = 0;
+      bool first = true;
+      while (offset < total) {
+        const size_t chunk = std::min(kMaxPayloadBytes, total - offset);
+        const bool last = (offset + chunk >= total);
+        const uint8_t desc = first ? 0x10u : 0x00u;
+        send_rtp(last, &desc, 1, payload + offset, chunk);
+        offset += chunk;
+        first = false;
+      }
+    } else if (kind == RtciVideoCodecKind::kVp9) {
+      // RFC 9628 VP9 payload descriptor: 1 byte (P=0x40 inter, B=0x08 start, E=0x04 end).
+      size_t offset = 0;
+      bool first = true;
+      while (offset < total) {
+        const size_t chunk = std::min(kMaxPayloadBytes, total - offset);
+        const bool last = (offset + chunk >= total);
+        const uint8_t desc = static_cast<uint8_t>(
+            (is_key ? 0x00u : 0x40u) | (first ? 0x08u : 0x00u) |
+            (last ? 0x04u : 0x00u));
+        send_rtp(last, &desc, 1, payload + offset, chunk);
+        offset += chunk;
+        first = false;
+      }
+    } else if (kind == RtciVideoCodecKind::kH264) {
+      // RFC 6184 H.264: Single NAL unit or FU-A fragmentation (type 28).
+      const auto nals = SplitAnnexBNals(payload, total);
+      for (size_t ni = 0; ni < nals.size(); ++ni) {
+        const auto& nal = nals[ni];
+        const bool is_last_nal = (ni + 1 == nals.size());
+        if (nal.len <= kMaxPayloadBytes) {
+          send_rtp(is_last_nal, nullptr, 0, nal.data, nal.len);
+        } else {
+          const uint8_t nal_hdr = nal.data[0];
+          const uint8_t fu_ind = static_cast<uint8_t>((nal_hdr & 0xE0u) | 28u);
+          const uint8_t nal_type = nal_hdr & 0x1Fu;
+          size_t offset = 1;
+          bool first_frag = true;
+          while (offset < nal.len) {
+            const size_t chunk =
+                std::min(kMaxPayloadBytes - 2, nal.len - offset);
+            const bool last_frag = (offset + chunk >= nal.len);
+            const uint8_t fu_hdr = static_cast<uint8_t>(
+                (first_frag ? 0x80u : 0x00u) | (last_frag ? 0x40u : 0x00u) |
+                nal_type);
+            const uint8_t hdr[2] = {fu_ind, fu_hdr};
+            send_rtp(is_last_nal && last_frag, hdr, 2, nal.data + offset,
+                     chunk);
+            offset += chunk;
+            first_frag = false;
+          }
         }
       }
-
-      offset += chunk;
-      first = false;
+    } else {
+      // RTP Payload Format for AV1: 1-byte Aggregation Header (Z|Y|W=1|N).
+      size_t offset = 0;
+      bool first = true;
+      while (offset < total) {
+        const size_t chunk = std::min(kMaxPayloadBytes, total - offset);
+        const bool last = (offset + chunk >= total);
+        const uint8_t agg_hdr = static_cast<uint8_t>(
+            (first ? 0x00u : 0x80u) | (last ? 0x00u : 0x40u) | 0x10u |
+            ((first && is_key) ? 0x08u : 0x00u));
+        send_rtp(last, &agg_hdr, 1, payload + offset, chunk);
+        offset += chunk;
+        first = false;
+      }
     }
 
     const uint32_t count =
         frames_encoded_.fetch_add(1, std::memory_order_acq_rel) + 1;
-    if (encoded_image._frameType == webrtc::VideoFrameType::kVideoFrameKey) {
+    if (is_key) {
       key_frames_encoded_.fetch_add(1, std::memory_order_relaxed);
     }
     frame_width_.store(encoded_image._encodedWidth, std::memory_order_relaxed);
@@ -2110,45 +2411,68 @@ class RtciVideoSendPipeline
       return;
     }
 
+    const RtciVideoCodecKind want_codec =
+        desired_codec_.load(std::memory_order_acquire);
     if (!encoder_ || configured_width_ != width ||
-        configured_height_ != height) {
+        configured_height_ != height || configured_codec_ != want_codec) {
       if (encoder_) {
         encoder_->RegisterEncodeCompleteCallback(nullptr);
         encoder_->Release();
         encoder_.reset();
       }
-      encoder_ =
-          encoder_factory_->Create(env_, webrtc::SdpVideoFormat::VP8());
-      if (!encoder_) {
-        return;
-      }
-      webrtc::VideoCodec codec{};
-      codec.codecType = webrtc::kVideoCodecVP8;
-      codec.width = static_cast<uint16_t>(width);
-      codec.height = static_cast<uint16_t>(height);
-      codec.startBitrate = 800;
-      codec.maxBitrate = 2000;
-      codec.minBitrate = 100;
-      codec.maxFramerate = 30;
-      codec.numberOfSimulcastStreams = 0;
-      codec.mode = webrtc::VideoCodecMode::kRealtimeVideo;
-      *codec.VP8() = webrtc::VideoEncoder::GetDefaultVp8Settings();
+      const auto init_for_codec = [&](RtciVideoCodecKind kind) -> bool {
+        webrtc::SdpVideoFormat fmt =
+            PickSupportedVideoFormat(encoder_factory_.get(), kind);
+        auto enc = encoder_factory_->Create(env_, fmt);
+        if (!enc) {
+          return false;
+        }
+        webrtc::VideoCodec codec{};
+        codec.codecType = ToWebRtcVideoCodecType(kind);
+        codec.width = static_cast<uint16_t>(width);
+        codec.height = static_cast<uint16_t>(height);
+        codec.startBitrate = 800;
+        codec.maxBitrate = 2000;
+        codec.minBitrate = 100;
+        codec.maxFramerate = 30;
+        codec.qpMax = 56;
+        codec.numberOfSimulcastStreams = 0;
+        codec.mode = webrtc::VideoCodecMode::kRealtimeVideo;
+        if (kind == RtciVideoCodecKind::kVp8) {
+          *codec.VP8() = webrtc::VideoEncoder::GetDefaultVp8Settings();
+        } else if (kind == RtciVideoCodecKind::kVp9) {
+          *codec.VP9() = webrtc::VideoEncoder::GetDefaultVp9Settings();
+        } else if (kind == RtciVideoCodecKind::kH264) {
+          *codec.H264() = webrtc::VideoEncoder::GetDefaultH264Settings();
+        } else if (kind == RtciVideoCodecKind::kAv1) {
+          codec.SetScalabilityMode(webrtc::ScalabilityMode::kL1T1);
+        }
+        webrtc::VideoEncoder::Settings settings(/*number_of_cores=*/2,
+                                                /*max_payload_size=*/1150);
+        if (enc->InitEncode(&codec, settings) != 0) {
+          return false;
+        }
+        enc->RegisterEncodeCompleteCallback(this);
+        webrtc::VideoBitrateAllocation alloc;
+        alloc.SetBitrate(0, 0, 1000000);  // 1 Mbps target
+        enc->SetRates(
+            webrtc::VideoEncoder::RateControlParameters(alloc, 30.0));
+        encoder_ = std::move(enc);
+        configured_codec_ = kind;
+        configured_width_ = width;
+        configured_height_ = height;
+        keyframe_requested_.store(true, std::memory_order_release);
+        return true;
+      };
 
-      webrtc::VideoEncoder::Settings settings(/*number_of_cores=*/2,
-                                              /*max_payload_size=*/1150);
-      if (encoder_->InitEncode(&codec, settings) != 0) {
-        encoder_.reset();
-        return;
+      if (!init_for_codec(want_codec)) {
+        if (want_codec == RtciVideoCodecKind::kVp8 ||
+            !init_for_codec(RtciVideoCodecKind::kVp8)) {
+          return;
+        }
+        desired_codec_.store(RtciVideoCodecKind::kVp8,
+                             std::memory_order_release);
       }
-      encoder_->RegisterEncodeCompleteCallback(this);
-
-      webrtc::VideoBitrateAllocation alloc;
-      alloc.SetBitrate(0, 0, 1000000);  // 1 Mbps target
-      encoder_->SetRates(
-          webrtc::VideoEncoder::RateControlParameters(alloc, 30.0));
-      configured_width_ = width;
-      configured_height_ = height;
-      keyframe_requested_.store(true, std::memory_order_release);
     }
 
     const int64_t now_us = webrtc::TimeMicros();
@@ -2188,6 +2512,8 @@ class RtciVideoSendPipeline
   scoped_refptr<base::SequencedTaskRunner> encode_runner_;
 
   std::unique_ptr<webrtc::VideoEncoder> encoder_;
+  std::atomic<RtciVideoCodecKind> desired_codec_{RtciVideoCodecKind::kVp8};
+  RtciVideoCodecKind configured_codec_ = RtciVideoCodecKind::kVp8;
   int configured_width_ = 0;
   int configured_height_ = 0;
   int64_t first_frame_us_ = 0;
@@ -2208,7 +2534,7 @@ class RtciVideoSendPipeline
 };
 
 // ============================================================================
-// Video Receive Pipeline: rtci RTP -> RFC 7741 VP8 Depacketizer -> VideoDecoder -> RtciVideoTrack
+// Video Receive Pipeline: rtci RTP -> VP8/VP9/H.264/AV1 Depacketizer -> Decoder -> RtciVideoTrack
 // ============================================================================
 
 class RtciVideoReceivePipeline : public webrtc::DecodedImageCallback {
@@ -2340,6 +2666,7 @@ class RtciVideoReceivePipeline : public webrtc::DecodedImageCallback {
     const bool has_ext = (b0 & 0x10) != 0;
     const size_t cc = b0 & 0x0F;
     const bool marker = (pkt[1] & 0x80) != 0;
+    const uint8_t pt = pkt[1] & 0x7F;
     const uint32_t rtp_ts = (static_cast<uint32_t>(pkt[4]) << 24) |
                             (static_cast<uint32_t>(pkt[5]) << 16) |
                             (static_cast<uint32_t>(pkt[6]) << 8) |
@@ -2373,20 +2700,86 @@ class RtciVideoReceivePipeline : public webrtc::DecodedImageCallback {
       return;
     }
 
-    // Parse RFC 7741 VP8 payload descriptor.
-    const uint8_t vp8_0 = pkt[pos++];
-    const bool vp8_x = (vp8_0 & 0x80) != 0;
-    const bool vp8_s = (vp8_0 & 0x10) != 0;
-    if (vp8_x) {
+    const RtciVideoCodecKind kind = VideoCodecForPayloadType(pt);
+    if (kind != active_codec_) {
+      frame_buf_.clear();
+      have_frame_ = false;
+      got_keyframe_ = false;
+      frame_is_key_ = false;
+      if (decoder_) {
+        decoder_->RegisterDecodeCompleteCallback(nullptr);
+        decoder_->Release();
+        decoder_.reset();
+      }
+      active_codec_ = kind;
+    }
+
+    if (kind == RtciVideoCodecKind::kVp8) {
+      // RFC 7741 VP8 payload descriptor.
+      const uint8_t vp8_0 = pkt[pos++];
+      const bool vp8_x = (vp8_0 & 0x80) != 0;
+      const bool vp8_s = (vp8_0 & 0x10) != 0;
+      if (vp8_x) {
+        if (pos >= end) {
+          return;
+        }
+        const uint8_t vp8_ext = pkt[pos++];
+        const bool vp8_i = (vp8_ext & 0x80) != 0;
+        const bool vp8_l = (vp8_ext & 0x40) != 0;
+        const bool vp8_t = (vp8_ext & 0x20) != 0;
+        const bool vp8_k = (vp8_ext & 0x10) != 0;
+        if (vp8_i) {
+          if (pos >= end) {
+            return;
+          }
+          const bool m = (pkt[pos++] & 0x80) != 0;
+          if (m) {
+            if (pos >= end) {
+              return;
+            }
+            pos++;
+          }
+        }
+        if (vp8_l) {
+          if (pos >= end) {
+            return;
+          }
+          pos++;
+        }
+        if (vp8_t || vp8_k) {
+          if (pos >= end) {
+            return;
+          }
+          pos++;
+        }
+      }
       if (pos >= end) {
         return;
       }
-      const uint8_t vp8_ext = pkt[pos++];
-      const bool vp8_i = (vp8_ext & 0x80) != 0;
-      const bool vp8_l = (vp8_ext & 0x40) != 0;
-      const bool vp8_t = (vp8_ext & 0x20) != 0;
-      const bool vp8_k = (vp8_ext & 0x10) != 0;
-      if (vp8_i) {
+      if (vp8_s || !have_frame_ || rtp_ts != current_ts_) {
+        frame_buf_.clear();
+        current_ts_ = rtp_ts;
+        have_frame_ = vp8_s;
+        frame_is_key_ = false;
+      }
+      if (!have_frame_) {
+        return;
+      }
+      frame_buf_.insert(frame_buf_.end(), pkt.begin() + pos, pkt.begin() + end);
+      if (!marker || frame_buf_.empty()) {
+        return;
+      }
+      frame_is_key_ = (frame_buf_[0] & 0x01) == 0;
+    } else if (kind == RtciVideoCodecKind::kVp9) {
+      // RFC 9628 VP9 payload descriptor.
+      const uint8_t d0 = pkt[pos++];
+      const bool has_i = (d0 & 0x80) != 0;
+      const bool has_p = (d0 & 0x40) != 0;
+      const bool has_l = (d0 & 0x20) != 0;
+      const bool has_f = (d0 & 0x10) != 0;
+      const bool is_b = (d0 & 0x08) != 0;
+      const bool has_v = (d0 & 0x02) != 0;
+      if (has_i) {
         if (pos >= end) {
           return;
         }
@@ -2398,40 +2791,183 @@ class RtciVideoReceivePipeline : public webrtc::DecodedImageCallback {
           pos++;
         }
       }
-      if (vp8_l) {
+      if (has_l) {
         if (pos >= end) {
           return;
         }
         pos++;
+        if (!has_f) {
+          if (pos >= end) {
+            return;
+          }
+          pos++;
+        }
       }
-      if (vp8_t || vp8_k) {
+      if (has_p && has_f) {
+        for (int n = 0; n < 3 && pos < end; ++n) {
+          const uint8_t pd = pkt[pos++];
+          if ((pd & 0x01) == 0) {
+            break;
+          }
+        }
+      }
+      if (has_v) {
         if (pos >= end) {
           return;
         }
+        const uint8_t ss = pkt[pos++];
+        const size_t n_s = ((ss >> 5) & 0x07) + 1;
+        const bool y = (ss & 0x10) != 0;
+        const bool g = (ss & 0x08) != 0;
+        if (y) {
+          pos += n_s * 4;
+        }
+        if (g && pos < end) {
+          const size_t n_g = pkt[pos++];
+          for (size_t gi = 0; gi < n_g && pos < end; ++gi) {
+            const uint8_t pg = pkt[pos++];
+            const size_t r = (pg >> 2) & 0x03;
+            pos += r;
+          }
+        }
+      }
+      if (pos >= end) {
+        return;
+      }
+      if (is_b || !have_frame_ || rtp_ts != current_ts_) {
+        frame_buf_.clear();
+        current_ts_ = rtp_ts;
+        have_frame_ = is_b;
+        frame_is_key_ = !has_p;
+      }
+      if (!have_frame_) {
+        return;
+      }
+      frame_buf_.insert(frame_buf_.end(), pkt.begin() + pos, pkt.begin() + end);
+      if (!marker || frame_buf_.empty()) {
+        return;
+      }
+    } else if (kind == RtciVideoCodecKind::kH264) {
+      // RFC 6184 H.264: Single NAL (1..23), STAP-A (24), FU-A (28) -> Annex-B.
+      if (!have_frame_ || rtp_ts != current_ts_) {
+        frame_buf_.clear();
+        current_ts_ = rtp_ts;
+        have_frame_ = true;
+        frame_is_key_ = false;
+      }
+      const auto append_start_code = [&]() {
+        frame_buf_.push_back(0x00);
+        frame_buf_.push_back(0x00);
+        frame_buf_.push_back(0x00);
+        frame_buf_.push_back(0x01);
+      };
+      const uint8_t nal_hdr = pkt[pos];
+      const uint8_t nal_type = nal_hdr & 0x1Fu;
+      if (nal_type >= 1 && nal_type <= 23) {
+        if (nal_type == 5 || nal_type == 7) {
+          frame_is_key_ = true;
+        }
+        append_start_code();
+        frame_buf_.insert(frame_buf_.end(), pkt.begin() + pos,
+                          pkt.begin() + end);
+      } else if (nal_type == 24) {
+        // STAP-A
         pos++;
+        while (pos + 2 <= end) {
+          const size_t nalu_sz =
+              (static_cast<size_t>(pkt[pos]) << 8) | pkt[pos + 1];
+          pos += 2;
+          if (nalu_sz == 0 || pos + nalu_sz > end) {
+            break;
+          }
+          const uint8_t inner_type = pkt[pos] & 0x1Fu;
+          if (inner_type == 5 || inner_type == 7) {
+            frame_is_key_ = true;
+          }
+          append_start_code();
+          frame_buf_.insert(frame_buf_.end(), pkt.begin() + pos,
+                            pkt.begin() + pos + nalu_sz);
+          pos += nalu_sz;
+        }
+      } else if (nal_type == 28 && pos + 2 <= end) {
+        // FU-A
+        const uint8_t fu_ind = pkt[pos];
+        const uint8_t fu_hdr = pkt[pos + 1];
+        const bool s = (fu_hdr & 0x80) != 0;
+        const uint8_t orig_type = fu_hdr & 0x1Fu;
+        if (s) {
+          if (orig_type == 5 || orig_type == 7) {
+            frame_is_key_ = true;
+          }
+          append_start_code();
+          frame_buf_.push_back(
+              static_cast<uint8_t>((fu_ind & 0xE0u) | orig_type));
+        }
+        frame_buf_.insert(frame_buf_.end(), pkt.begin() + pos + 2,
+                          pkt.begin() + end);
+      }
+      if (!marker || frame_buf_.empty()) {
+        return;
+      }
+    } else {
+      // RTP Payload Format for AV1: 1-byte Aggregation Header (Z|Y|W(2)|N).
+      const uint8_t agg = pkt[pos++];
+      const bool z = (agg & 0x80) != 0;
+      const uint8_t w = (agg >> 4) & 0x03;
+      const bool n = (agg & 0x08) != 0;
+      if (!have_frame_ || rtp_ts != current_ts_) {
+        if (z) {
+          return;  // Continuation fragment without start.
+        }
+        frame_buf_.clear();
+        current_ts_ = rtp_ts;
+        have_frame_ = true;
+        frame_is_key_ = n;
+      } else if (n) {
+        frame_is_key_ = true;
+      }
+      if (w == 1) {
+        frame_buf_.insert(frame_buf_.end(), pkt.begin() + pos,
+                          pkt.begin() + end);
+      } else {
+        // W == 0 (all elements LEB128-prefixed) or W == 2/3 (last unprefixed).
+        uint8_t elem_idx = 0;
+        while (pos < end) {
+          const bool has_len = (w == 0) || (elem_idx + 1 < w);
+          if (!has_len) {
+            frame_buf_.insert(frame_buf_.end(), pkt.begin() + pos,
+                              pkt.begin() + end);
+            break;
+          }
+          size_t obu_len = 0;
+          int shift = 0;
+          bool ok = false;
+          while (pos < end && shift < 28) {
+            const uint8_t b = pkt[pos++];
+            obu_len |= static_cast<size_t>(b & 0x7Fu) << shift;
+            shift += 7;
+            if ((b & 0x80u) == 0) {
+              ok = true;
+              break;
+            }
+          }
+          if (!ok || pos + obu_len > end) {
+            break;
+          }
+          frame_buf_.insert(frame_buf_.end(), pkt.begin() + pos,
+                            pkt.begin() + pos + obu_len);
+          pos += obu_len;
+          elem_idx++;
+        }
+      }
+      if (!marker || frame_buf_.empty()) {
+        return;
       }
     }
-    if (pos >= end) {
-      return;
-    }
 
-    if (vp8_s || !have_frame_ || rtp_ts != current_ts_) {
-      frame_buf_.clear();
-      current_ts_ = rtp_ts;
-      have_frame_ = vp8_s;
-    }
-    if (!have_frame_) {
-      return;
-    }
-    frame_buf_.insert(frame_buf_.end(), pkt.begin() + pos, pkt.begin() + end);
-
-    if (!marker || frame_buf_.empty()) {
-      return;
-    }
-
-    // Complete VP8 frame assembled!
+    // Complete video frame assembled!
     frames_received_.fetch_add(1, std::memory_order_relaxed);
-    const bool is_key = (frame_buf_[0] & 0x01) == 0;
+    const bool is_key = frame_is_key_;
     if (!got_keyframe_) {
       if (!is_key) {
         frame_buf_.clear();
@@ -2445,11 +2981,12 @@ class RtciVideoReceivePipeline : public webrtc::DecodedImageCallback {
     }
 
     if (!decoder_ && decoder_factory_) {
-      decoder_ =
-          decoder_factory_->Create(env_, webrtc::SdpVideoFormat::VP8());
+      webrtc::SdpVideoFormat fmt =
+          PickSupportedVideoFormat(decoder_factory_.get(), active_codec_);
+      decoder_ = decoder_factory_->Create(env_, fmt);
       if (decoder_) {
         webrtc::VideoDecoder::Settings settings;
-        settings.set_codec_type(webrtc::kVideoCodecVP8);
+        settings.set_codec_type(ToWebRtcVideoCodecType(active_codec_));
         settings.set_number_of_cores(2);
         if (!decoder_->Configure(settings)) {
           decoder_.reset();
@@ -2474,6 +3011,7 @@ class RtciVideoReceivePipeline : public webrtc::DecodedImageCallback {
 
     frame_buf_.clear();
     have_frame_ = false;
+    frame_is_key_ = false;
   }
 
   std::shared_ptr<SharedBridgeHandle> bridge_;
@@ -2483,10 +3021,12 @@ class RtciVideoReceivePipeline : public webrtc::DecodedImageCallback {
   scoped_refptr<base::SequencedTaskRunner> decode_runner_;
 
   std::unique_ptr<webrtc::VideoDecoder> decoder_;
+  RtciVideoCodecKind active_codec_ = RtciVideoCodecKind::kVp8;
   std::vector<uint8_t> frame_buf_;
   uint32_t current_ts_ = 0;
   bool have_frame_ = false;
   bool got_keyframe_ = false;
+  bool frame_is_key_ = false;
 
   std::atomic<bool> stopped_{false};
   std::atomic<uint32_t> ssrc_{0};
@@ -2569,6 +3109,14 @@ class RtciRtpSender : public webrtc::RtpSenderInterface {
     }
   }
 
+  void SetPreferredVideoCodec(RtciVideoCodecKind kind) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    preferred_video_codec_ = kind;
+    if (video_pipeline_) {
+      video_pipeline_->SetCodec(kind);
+    }
+  }
+
   void FlushStats() {
     std::lock_guard<std::mutex> lock(mutex_);
     if (video_pipeline_) {
@@ -2645,7 +3193,8 @@ class RtciRtpSender : public webrtc::RtpSenderInterface {
         track_->kind() == webrtc::MediaStreamTrackInterface::kVideoKind &&
         encoder_factory_) {
       video_pipeline_ = std::make_unique<RtciVideoSendPipeline>(
-          bridge_, rtci_transceiver_id_, encoder_factory_, env_);
+          bridge_, rtci_transceiver_id_, encoder_factory_, env_,
+          preferred_video_codec_);
       static_cast<webrtc::VideoTrackInterface*>(track_.get())
           ->AddOrUpdateSink(video_pipeline_.get(), webrtc::VideoSinkWants());
     } else if (track_ && media_type_ == webrtc::MediaType::AUDIO &&
@@ -2673,6 +3222,7 @@ class RtciRtpSender : public webrtc::RtpSenderInterface {
   webrtc::Environment env_;
   std::unique_ptr<RtciVideoSendPipeline> video_pipeline_;
   std::unique_ptr<RtciAudioSendPipeline> audio_pipeline_;
+  RtciVideoCodecKind preferred_video_codec_ = RtciVideoCodecKind::kVp8;
 };
 
 class RtciRtpReceiver : public webrtc::RtpReceiverInterface {
@@ -2811,8 +3361,22 @@ class RtciRtpTransceiver : public webrtc::RtpTransceiverInterface {
   }
   webrtc::RTCError SetCodecPreferences(
       std::span<webrtc::RtpCodecCapability> codecs) override {
-    std::lock_guard<std::mutex> lock(mutex_);
-    codec_preferences_.assign(codecs.begin(), codecs.end());
+    std::optional<RtciVideoCodecKind> chosen_video;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      codec_preferences_.assign(codecs.begin(), codecs.end());
+      if (media_type_ == webrtc::MediaType::VIDEO) {
+        for (const auto& c : codec_preferences_) {
+          if (auto kind = VideoCodecFromName(c.name)) {
+            chosen_video = *kind;
+            break;
+          }
+        }
+      }
+    }
+    if (chosen_video && sender_) {
+      sender_->SetPreferredVideoCodec(*chosen_video);
+    }
     return webrtc::RTCError::OK();
   }
   std::vector<webrtc::RtpCodecCapability> codec_preferences() const override {
@@ -4839,18 +5403,28 @@ class RtciPeerConnectionFactory
       add_audio("CN", 8000, 1);
       add_audio("telephone-event", 48000, 1);
     } else if (kind == webrtc::MediaType::VIDEO) {
-      auto add_video = [&](const char* name) {
-        webrtc::RtpCodecCapability c;
-        c.name = name;
-        c.kind = webrtc::MediaType::VIDEO;
-        c.clock_rate = 90000;
-        caps.codecs.push_back(std::move(c));
-      };
-      add_video("VP8");
-      add_video("rtx");
-      add_video("VP9");
-      add_video("H264");
-      add_video("AV1");
+      auto add_video =
+          [&](const char* name,
+              std::initializer_list<std::pair<const char*, const char*>> params) {
+            webrtc::RtpCodecCapability c;
+            c.name = name;
+            c.kind = webrtc::MediaType::VIDEO;
+            c.clock_rate = 90000;
+            for (const auto& kv : params) {
+              c.parameters[kv.first] = kv.second;
+            }
+            caps.codecs.push_back(std::move(c));
+          };
+      add_video("VP8", {});
+      add_video("rtx", {});
+      add_video("VP9", {{"profile-id", "0"}});
+      add_video("H264", {{"level-asymmetry-allowed", "1"},
+                         {"packetization-mode", "1"},
+                         {"profile-level-id", "42001f"}});
+      add_video("H264", {{"level-asymmetry-allowed", "1"},
+                         {"packetization-mode", "1"},
+                         {"profile-level-id", "42e01f"}});
+      add_video("AV1", {{"profile", "0"}});
     }
     return caps;
   }

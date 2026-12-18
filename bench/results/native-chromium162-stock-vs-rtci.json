@@ -1,0 +1,358 @@
+{
+  "generatedAt": "2026-12-18T16:56:36.573Z",
+  "platform": "darwin",
+  "arch": "aarch64",
+  "comparisonMode": "native-chromium-rtci",
+  "config": {
+    "setupRuns": 20,
+    "memTiers": [
+      1,
+      10,
+      25,
+      50
+    ],
+    "dcMiB": 10,
+    "dcPings": 500,
+    "videoTiers": [
+      1,
+      4,
+      8
+    ],
+    "videoSec": 4,
+    "headed": true
+  },
+  "stock": {
+    "label": "Stock Chromium 162 (libwebrtc)",
+    "mode": "stock",
+    "binaryPath": "/Volumes/Workbench/chromium/builds/ContentShell-Stock.app/Contents/MacOS/Content Shell",
+    "binarySizeBytes": 314326160,
+    "binarySizeMB": 299.76,
+    "fingerprint": {
+      "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/999.0.0.0 Safari/537.36",
+      "rtciChromeExt": null,
+      "rtciNativeEngine": null,
+      "dtlsVersion": "FEFC",
+      "dtlsCipher": "TLS_AES_128_GCM_SHA256",
+      "tlsGroup": 4588,
+      "srtpCipher": "SRTP_AES128_CM_HMAC_SHA1_80",
+      "dtlsRole": "server",
+      "candidateTypes": [
+        "host"
+      ]
+    },
+    "callSetup": {
+      "runsRequested": 20,
+      "failures": 0,
+      "count": 20,
+      "minMs": 7.6,
+      "meanMs": 16.765,
+      "p50Ms": 10.7,
+      "p95Ms": 33.5,
+      "p99Ms": 55.8,
+      "maxMs": 55.8
+    },
+    "memoryTiers": [
+      {
+        "count": 0,
+        "jsHeap": {
+          "usedJSHeapMB": 0.97,
+          "totalJSHeapMB": 2.05,
+          "jsHeapSizeLimitMB": 4192
+        },
+        "osProcessCount": 7,
+        "osBrowserRssMB": 863.64,
+        "osBridgeRssMB": 0,
+        "osTotalRssMB": 863.64,
+        "osRendererAndHelperRssMB": 690.08
+      },
+      {
+        "count": 1,
+        "createMs": 2,
+        "jsHeap": {
+          "usedJSHeapMB": 0.97,
+          "totalJSHeapMB": 2.05,
+          "jsHeapSizeLimitMB": 4192
+        },
+        "osProcessCount": 7,
+        "osBrowserRssMB": 859.52,
+        "osBridgeRssMB": 0,
+        "osTotalRssMB": 859.52,
+        "osRendererAndHelperRssMB": 685.95
+      },
+      {
+        "count": 10,
+        "createMs": 12.4,
+        "jsHeap": {
+          "usedJSHeapMB": 0.99,
+          "totalJSHeapMB": 2.06,
+          "jsHeapSizeLimitMB": 4192
+        },
+        "osProcessCount": 7,
+        "osBrowserRssMB": 860.91,
+        "osBridgeRssMB": 0,
+        "osTotalRssMB": 860.91,
+        "osRendererAndHelperRssMB": 687.34
+      },
+      {
+        "count": 25,
+        "createMs": 15.2,
+        "jsHeap": {
+          "usedJSHeapMB": 1.01,
+          "totalJSHeapMB": 2.06,
+          "jsHeapSizeLimitMB": 4192
+        },
+        "osProcessCount": 7,
+        "osBrowserRssMB": 863.19,
+        "osBridgeRssMB": 0,
+        "osTotalRssMB": 863.19,
+        "osRendererAndHelperRssMB": 689.59
+      },
+      {
+        "count": 50,
+        "createMs": 29.6,
+        "jsHeap": {
+          "usedJSHeapMB": 1.03,
+          "totalJSHeapMB": 2.32,
+          "jsHeapSizeLimitMB": 4192
+        },
+        "osProcessCount": 7,
+        "osBrowserRssMB": 867.06,
+        "osBridgeRssMB": 0,
+        "osTotalRssMB": 867.06,
+        "osRendererAndHelperRssMB": 693.5
+      }
+    ],
+    "dataChannel": {
+      "throughput": {
+        "targetMiB": 10,
+        "chunkBytes": 16384,
+        "chunksReceived": 640,
+        "bytesReceived": 10485760,
+        "elapsedMs": 330.8,
+        "mbps": 253.59
+      },
+      "pingPongRtt": {
+        "count": 500,
+        "minMs": 0,
+        "meanMs": 0.141,
+        "p50Ms": 0.1,
+        "p95Ms": 0.2,
+        "p99Ms": 0.2,
+        "maxMs": 1.4
+      }
+    },
+    "video": {
+      "tiers": [
+        {
+          "streamCount": 1,
+          "durationSec": 4,
+          "avgEncodeFpsPerStream": 26,
+          "avgDecodeFpsPerStream": 26,
+          "totalFramesEncoded": 106,
+          "totalFramesDecoded": 106,
+          "totalPacketsLost": 0,
+          "avgJitterMs": 0,
+          "dtlsVersion": "FEFC",
+          "dtlsCipher": "TLS_AES_128_GCM_SHA256",
+          "tlsGroup": 4588,
+          "srtpCipher": "SRTP_AES128_CM_HMAC_SHA1_80"
+        },
+        {
+          "streamCount": 4,
+          "durationSec": 4,
+          "avgEncodeFpsPerStream": 30,
+          "avgDecodeFpsPerStream": 30,
+          "totalFramesEncoded": 477,
+          "totalFramesDecoded": 476,
+          "totalPacketsLost": 0,
+          "avgJitterMs": 0.5,
+          "dtlsVersion": "FEFC",
+          "dtlsCipher": "TLS_AES_128_GCM_SHA256",
+          "tlsGroup": 4588,
+          "srtpCipher": "SRTP_AES128_CM_HMAC_SHA1_80"
+        },
+        {
+          "streamCount": 8,
+          "durationSec": 4,
+          "avgEncodeFpsPerStream": 29.75,
+          "avgDecodeFpsPerStream": 29.38,
+          "totalFramesEncoded": 956,
+          "totalFramesDecoded": 953,
+          "totalPacketsLost": 0,
+          "avgJitterMs": 0.375,
+          "dtlsVersion": "FEFC",
+          "dtlsCipher": "TLS_AES_128_GCM_SHA256",
+          "tlsGroup": 4588,
+          "srtpCipher": "SRTP_AES128_CM_HMAC_SHA1_80"
+        }
+      ]
+    }
+  },
+  "rtci": {
+    "label": "chromium-rtci 162 (native rtci)",
+    "mode": "native-chromium-rtci",
+    "binaryPath": "/Volumes/Workbench/chromium/builds/ContentShell-Rtci.app/Contents/MacOS/Content Shell",
+    "binarySizeBytes": 336892704,
+    "binarySizeMB": 321.29,
+    "fingerprint": {
+      "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/999.0.0.0 Safari/537.36",
+      "rtciChromeExt": null,
+      "rtciNativeEngine": null,
+      "dtlsVersion": "FEFC",
+      "dtlsCipher": "TLS_AES_128_GCM_SHA256",
+      "tlsGroup": 4588,
+      "srtpCipher": "SRTP_AES128_CM_HMAC_SHA1_80",
+      "dtlsRole": "server",
+      "candidateTypes": [
+        "host"
+      ]
+    },
+    "callSetup": {
+      "runsRequested": 20,
+      "failures": 0,
+      "count": 20,
+      "minMs": 4.7,
+      "meanMs": 5.24,
+      "p50Ms": 5.2,
+      "p95Ms": 5.6,
+      "p99Ms": 6.4,
+      "maxMs": 6.4
+    },
+    "memoryTiers": [
+      {
+        "count": 0,
+        "jsHeap": {
+          "usedJSHeapMB": 1.09,
+          "totalJSHeapMB": 2.32,
+          "jsHeapSizeLimitMB": 4192
+        },
+        "osProcessCount": 7,
+        "osBrowserRssMB": 878.41,
+        "osBridgeRssMB": 0,
+        "osTotalRssMB": 878.41,
+        "osRendererAndHelperRssMB": 705.63
+      },
+      {
+        "count": 1,
+        "createMs": 1,
+        "jsHeap": {
+          "usedJSHeapMB": 1.09,
+          "totalJSHeapMB": 2.32,
+          "jsHeapSizeLimitMB": 4192
+        },
+        "osProcessCount": 7,
+        "osBrowserRssMB": 878.56,
+        "osBridgeRssMB": 0,
+        "osTotalRssMB": 878.56,
+        "osRendererAndHelperRssMB": 705.75
+      },
+      {
+        "count": 10,
+        "createMs": 10,
+        "jsHeap": {
+          "usedJSHeapMB": 1.11,
+          "totalJSHeapMB": 2.32,
+          "jsHeapSizeLimitMB": 4192
+        },
+        "osProcessCount": 7,
+        "osBrowserRssMB": 875.72,
+        "osBridgeRssMB": 0,
+        "osTotalRssMB": 875.72,
+        "osRendererAndHelperRssMB": 702.91
+      },
+      {
+        "count": 25,
+        "createMs": 12.6,
+        "jsHeap": {
+          "usedJSHeapMB": 1.13,
+          "totalJSHeapMB": 2.33,
+          "jsHeapSizeLimitMB": 4192
+        },
+        "osProcessCount": 7,
+        "osBrowserRssMB": 877.88,
+        "osBridgeRssMB": 0,
+        "osTotalRssMB": 877.88,
+        "osRendererAndHelperRssMB": 705.06
+      },
+      {
+        "count": 50,
+        "createMs": 17.8,
+        "jsHeap": {
+          "usedJSHeapMB": 1.15,
+          "totalJSHeapMB": 2.34,
+          "jsHeapSizeLimitMB": 4192
+        },
+        "osProcessCount": 7,
+        "osBrowserRssMB": 881.55,
+        "osBridgeRssMB": 0,
+        "osTotalRssMB": 881.55,
+        "osRendererAndHelperRssMB": 708.77
+      }
+    ],
+    "dataChannel": {
+      "throughput": {
+        "targetMiB": 10,
+        "chunkBytes": 16384,
+        "chunksReceived": 640,
+        "bytesReceived": 10485760,
+        "elapsedMs": 82.4,
+        "mbps": 1018.03
+      },
+      "pingPongRtt": {
+        "count": 500,
+        "minMs": 0,
+        "meanMs": 0.087,
+        "p50Ms": 0.1,
+        "p95Ms": 0.2,
+        "p99Ms": 0.2,
+        "maxMs": 0.2
+      }
+    },
+    "video": {
+      "tiers": [
+        {
+          "streamCount": 1,
+          "durationSec": 4,
+          "avgEncodeFpsPerStream": 0,
+          "avgDecodeFpsPerStream": 0,
+          "totalFramesEncoded": 0,
+          "totalFramesDecoded": 0,
+          "totalPacketsLost": 0,
+          "avgJitterMs": 0,
+          "dtlsVersion": "FEFC",
+          "dtlsCipher": "TLS_AES_128_GCM_SHA256",
+          "tlsGroup": 4588,
+          "srtpCipher": "SRTP_AES128_CM_HMAC_SHA1_80"
+        },
+        {
+          "streamCount": 4,
+          "durationSec": 4,
+          "avgEncodeFpsPerStream": 0,
+          "avgDecodeFpsPerStream": 0,
+          "totalFramesEncoded": 0,
+          "totalFramesDecoded": 0,
+          "totalPacketsLost": 0,
+          "avgJitterMs": 0,
+          "dtlsVersion": "FEFC",
+          "dtlsCipher": "TLS_AES_128_GCM_SHA256",
+          "tlsGroup": 4588,
+          "srtpCipher": "SRTP_AES128_CM_HMAC_SHA1_80"
+        },
+        {
+          "streamCount": 8,
+          "durationSec": 4,
+          "avgEncodeFpsPerStream": 0,
+          "avgDecodeFpsPerStream": 0,
+          "totalFramesEncoded": 0,
+          "totalFramesDecoded": 0,
+          "totalPacketsLost": 0,
+          "avgJitterMs": 0,
+          "dtlsVersion": "FEFC",
+          "dtlsCipher": "TLS_AES_128_GCM_SHA256",
+          "tlsGroup": 4588,
+          "srtpCipher": "SRTP_AES128_CM_HMAC_SHA1_80"
+        }
+      ]
+    }
+  }
+}

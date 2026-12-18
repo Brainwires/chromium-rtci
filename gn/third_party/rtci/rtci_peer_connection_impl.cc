@@ -269,7 +269,7 @@ webrtc::RTCError StatusToRtcError(RtciCrStatus status,
       type = webrtc::RTCErrorType::INVALID_STATE;
       break;
     case RTCI_CR_ERR_PROTOCOL:
-      type = webrtc::RTCErrorType::OPERATION_ERROR_WITH_DATA;
+      type = webrtc::RTCErrorType::INTERNAL_ERROR;
       break;
     case RTCI_CR_ERR_NOT_FOUND:
       type = webrtc::RTCErrorType::INVALID_PARAMETER;
@@ -655,6 +655,8 @@ class RtciWebRtcDataChannel : public webrtc::DataChannelInterface {
       }
     }
     if (observer) {
+      // Blink checks `max_message_size_.has_value()` on every `dc.send()`.
+      observer->OnMaxMessageSize(262144);
       for (const auto& msg : queued) {
         observer->OnMessage(msg);
       }
@@ -805,6 +807,9 @@ class RtciWebRtcDataChannel : public webrtc::DataChannelInterface {
       obs = observer_;
     }
     if (obs) {
+      if (new_state == kOpen) {
+        obs->OnMaxMessageSize(262144);
+      }
       obs->OnStateChange();
     }
   }
@@ -844,6 +849,59 @@ class RtciWebRtcDataChannel : public webrtc::DataChannelInterface {
   std::atomic<uint64_t> bytes_sent_{0};
   std::atomic<uint32_t> messages_received_{0};
   std::atomic<uint64_t> bytes_received_{0};
+};
+
+// ============================================================================
+// Lightweight SctpTransportInterface shim for Blink maxMessageSize & sctp
+// ============================================================================
+
+class RtciSctpTransport : public webrtc::SctpTransportInterface {
+ public:
+  RtciSctpTransport() = default;
+  ~RtciSctpTransport() override = default;
+
+  webrtc::scoped_refptr<webrtc::DtlsTransportInterface> dtls_transport()
+      const override {
+    return nullptr;
+  }
+
+  webrtc::SctpTransportInformation Information() const override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return webrtc::SctpTransportInformation(state_, nullptr, 262144.0, 1024);
+  }
+
+  void RegisterObserver(
+      webrtc::SctpTransportObserverInterface* observer) override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    observer_ = observer;
+  }
+
+  void UnregisterObserver() override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    observer_ = nullptr;
+  }
+
+  void SetState(webrtc::SctpTransportState new_state) {
+    webrtc::SctpTransportObserverInterface* obs = nullptr;
+    webrtc::SctpTransportInformation info;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (state_ == new_state) {
+        return;
+      }
+      state_ = new_state;
+      obs = observer_;
+      info = webrtc::SctpTransportInformation(state_, nullptr, 262144.0, 1024);
+    }
+    if (obs) {
+      obs->OnStateChange(info);
+    }
+  }
+
+ private:
+  mutable std::mutex mutex_;
+  webrtc::SctpTransportState state_ = webrtc::SctpTransportState::kConnecting;
+  webrtc::SctpTransportObserverInterface* observer_ = nullptr;
 };
 
 // ============================================================================
@@ -1469,6 +1527,11 @@ class RtciWebRtcPeerConnection : public webrtc::PeerConnectionInterface {
           "Failed to parse rtci offer SDP: " + parse_error.description));
       return;
     }
+    {
+      std::lock_guard<std::mutex> lock(state_mutex_);
+      last_created_offer_raw_sdp_ = sdp;
+      last_created_offer_webrtc_sdp_ = desc->ToString();
+    }
     desc->RelinquishThreadOwnership();
     observer->OnSuccess(desc.release());
   }
@@ -1508,6 +1571,11 @@ class RtciWebRtcPeerConnection : public webrtc::PeerConnectionInterface {
           webrtc::RTCErrorType::INTERNAL_ERROR,
           "Failed to parse rtci answer SDP: " + parse_error.description));
       return;
+    }
+    {
+      std::lock_guard<std::mutex> lock(state_mutex_);
+      last_created_answer_raw_sdp_ = sdp;
+      last_created_answer_webrtc_sdp_ = desc->ToString();
     }
     desc->RelinquishThreadOwnership();
     observer->OnSuccess(desc.release());
@@ -1697,7 +1765,7 @@ class RtciWebRtcPeerConnection : public webrtc::PeerConnectionInterface {
 
   webrtc::scoped_refptr<webrtc::SctpTransportInterface> GetSctpTransport()
       const override {
-    return nullptr;
+    return sctp_transport_;
   }
 
   SignalingState signaling_state() override {
@@ -1965,6 +2033,19 @@ class RtciWebRtcPeerConnection : public webrtc::PeerConnectionInterface {
     std::string sdp;
     if (sdp_type != webrtc::SdpType::kRollback) {
       sdp = desc->ToString();
+      // Blink round-trips our SDP through libwebrtc's parser/serializer, which
+      // subtly normalizes attributes/order; substitute the exact verbatim SDP
+      // produced by rtci when the application did not modify the description.
+      std::lock_guard<std::mutex> lock(state_mutex_);
+      if (sdp_type == webrtc::SdpType::kOffer &&
+          !last_created_offer_raw_sdp_.empty() &&
+          sdp == last_created_offer_webrtc_sdp_) {
+        sdp = last_created_offer_raw_sdp_;
+      } else if (sdp_type == webrtc::SdpType::kAnswer &&
+                 !last_created_answer_raw_sdp_.empty() &&
+                 sdp == last_created_answer_webrtc_sdp_) {
+        sdp = last_created_answer_raw_sdp_;
+      }
     }
 
     RtciCrStatus status = RTCI_CR_ERR_CLOSED;
@@ -2025,6 +2106,19 @@ class RtciWebRtcPeerConnection : public webrtc::PeerConnectionInterface {
     std::string sdp;
     if (sdp_type != webrtc::SdpType::kRollback) {
       sdp = desc->ToString();
+      // Blink round-trips our SDP through libwebrtc's parser/serializer, which
+      // subtly normalizes attributes/order; substitute the exact verbatim SDP
+      // produced by rtci when the application did not modify the description.
+      std::lock_guard<std::mutex> lock(state_mutex_);
+      if (sdp_type == webrtc::SdpType::kOffer &&
+          !last_created_offer_raw_sdp_.empty() &&
+          sdp == last_created_offer_webrtc_sdp_) {
+        sdp = last_created_offer_raw_sdp_;
+      } else if (sdp_type == webrtc::SdpType::kAnswer &&
+                 !last_created_answer_raw_sdp_.empty() &&
+                 sdp == last_created_answer_webrtc_sdp_) {
+        sdp = last_created_answer_raw_sdp_;
+      }
     }
 
     RtciCrStatus status = RTCI_CR_ERR_CLOSED;
@@ -2428,10 +2522,16 @@ class RtciWebRtcPeerConnection : public webrtc::PeerConnectionInterface {
       pending_remote_description_;
   std::unique_ptr<webrtc::SessionDescriptionInterface>
       current_remote_description_;
+  std::string last_created_offer_raw_sdp_;
+  std::string last_created_offer_webrtc_sdp_;
+  std::string last_created_answer_raw_sdp_;
+  std::string last_created_answer_webrtc_sdp_;
 
   std::unordered_map<uint32_t, webrtc::scoped_refptr<RtciWebRtcDataChannel>>
       data_channels_;
   std::vector<webrtc::scoped_refptr<RtciRtpTransceiver>> transceivers_;
+  webrtc::scoped_refptr<RtciSctpTransport> sctp_transport_ =
+      webrtc::make_ref_counted<RtciSctpTransport>();
 
   std::atomic<SignalingState> signaling_state_{kStable};
   std::atomic<IceConnectionState> ice_connection_state_{kIceConnectionNew};

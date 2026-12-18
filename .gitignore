@@ -6,6 +6,8 @@
 /bench/results/*.md
 !/bench/results/preview-chrome-vs-rtci-ext.json
 !/bench/results/preview-chrome-vs-rtci-ext.md
+!/bench/results/native-chromium162-stock-vs-rtci.json
+!/bench/results/native-chromium162-stock-vs-rtci.md
 !.gitkeep
 __pycache__/
 *.pyc

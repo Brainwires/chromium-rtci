@@ -394,6 +394,28 @@ class CdpClient {
 }
 
 async function measureBinarySizeBytes(binPath: string): Promise<number> {
+  // On macOS `.app` bundles (`.../Foo.app/Contents/MacOS/<name>`), the launcher
+  // binary is a ~40 KiB stub and the actual browser engine lives in
+  // `.../Contents/Frameworks/<Name> Framework.framework/Versions/Current/<Name> Framework`.
+  const appMatch = binPath.match(/^(.+\.app)\/Contents\/MacOS\/([^/]+)$/);
+  if (appMatch) {
+    const [, appRoot, exeName] = appMatch;
+    const candidates = [
+      `${appRoot}/Contents/Frameworks/${exeName} Framework.framework/Versions/Current/${exeName} Framework`,
+      `${appRoot}/Contents/Frameworks/Chromium Framework.framework/Versions/Current/Chromium Framework`,
+      `${appRoot}/Contents/Frameworks/Google Chrome Framework.framework/Versions/Current/Google Chrome Framework`,
+    ];
+    for (const fw of candidates) {
+      try {
+        const st = await Deno.stat(fw);
+        if (st.isFile && st.size > 1024 * 1024) {
+          return st.size;
+        }
+      } catch {
+        // try next
+      }
+    }
+  }
   const stat = await Deno.stat(binPath);
   if (stat.isFile) {
     return stat.size;
@@ -1052,6 +1074,16 @@ function renderMarkdownReport(report: HeadToHeadReport): string {
     lines.push("> that will be eliminated in the upcoming **zero-IPC native `chromium-rtci` C++ FFI build** (where `librtci_chromium_bridge.a`");
     lines.push("> links directly inside Blink's `RTCPeerConnectionHandler`).");
     lines.push("");
+  } else {
+    lines.push("> **Architecture Note (Native Zero-IPC Phase 1 Seam):**");
+    lines.push("> Both binaries are built from the exact same Chromium 162 source tree (`is_debug = false`, `dcheck_always_on = false`),");
+    lines.push("> differing only by the GN flag `use_rtci_webrtc = false` (stock `libwebrtc`) vs `use_rtci_webrtc = true` (native in-process");
+    lines.push("> Rust `librtci_chromium_bridge.a` wired directly into Blink's `PeerConnectionDependencyFactory::CreatePeerConnection`).");
+    lines.push("> In this Phase 1 build, `libwebrtc` is still linked alongside `librtci_chromium_bridge.a` (so binary size temporarily");
+    lines.push("> includes both stacks until Phase 2 strips `libwebrtc`), and Blink media track encode/decode frames (Suite 5)");
+    lines.push("> are not yet wired to `rtci_cr_pc_write_rtp` (Phase 2). Suites 1–4 exercise the real zero-IPC Rust `rtci` engine");
+    lines.push("> over full ICE + DTLS 1.3 (`FEFC`) + Post-Quantum `X25519MLKEM768` (`4588`) + SCTP.");
+    lines.push("");
   }
 
   lines.push("## 1. Engine Fingerprint & Binary Size");
@@ -1059,11 +1091,11 @@ function renderMarkdownReport(report: HeadToHeadReport): string {
   lines.push(`| Metric | ${sCol} | ${rCol} |`);
   lines.push("| --- | --- | --- |");
   if (isPreview) {
-    lines.push(`| Browser Binary | ${s.binarySizeMB} MiB (launcher) | Same Chrome binary${r.bridgeBinarySizeMB ? ` + ${r.bridgeBinarySizeMB} MiB \`rtci-chrome-bridge\`` : ""} |`);
+    lines.push(`| Browser Binary | ${s.binarySizeMB} MiB (framework) | Same Chrome binary${r.bridgeBinarySizeMB ? ` + ${r.bridgeBinarySizeMB} MiB \`rtci-chrome-bridge\`` : ""} |`);
   } else {
-    lines.push(`| Binary Size | ${s.binarySizeMB} MiB | ${r.binarySizeMB} MiB (${pctDelta(s.binarySizeMB, r.binarySizeMB, true)}) |`);
+    lines.push(`| Framework Binary Size | ${s.binarySizeMB} MiB | ${r.binarySizeMB} MiB (${pctDelta(s.binarySizeMB, r.binarySizeMB, true)}) |`);
   }
-  lines.push(`| Extension / Native Marker | \`${s.fingerprint.rtciChromeExt ? "rtci-chrome-ext" : s.fingerprint.rtciNativeEngine ? "chromium-rtci" : "stock libwebrtc"}\` | \`${r.fingerprint.rtciChromeExt ? "rtci-chrome-ext (active)" : r.fingerprint.rtciNativeEngine ? "chromium-rtci" : "unknown"}\` |`);
+  lines.push(`| Extension / Native Marker | \`${s.fingerprint.rtciChromeExt ? "rtci-chrome-ext" : s.fingerprint.rtciNativeEngine ? "chromium-rtci" : "stock libwebrtc"}\` | \`${r.fingerprint.rtciChromeExt ? "rtci-chrome-ext (active)" : r.fingerprint.rtciNativeEngine ? "chromium-rtci" : r.mode === "native-chromium-rtci" ? "native chromium-rtci (use_rtci_webrtc=true)" : "unknown"}\` |`);
   lines.push(`| DTLS Version | \`${s.fingerprint.dtlsVersion ?? "n/a"}\` | \`${r.fingerprint.dtlsVersion ?? "n/a"}\` |`);
   lines.push(`| DTLS Cipher | \`${s.fingerprint.dtlsCipher ?? "n/a"}\` | \`${r.fingerprint.dtlsCipher ?? "n/a"}\` |`);
   lines.push(`| TLS Key Exchange Group | \`${s.fingerprint.tlsGroup ?? "n/a"}\` | \`${r.fingerprint.tlsGroup ?? "n/a"}\` |`);
@@ -1112,14 +1144,28 @@ function renderMarkdownReport(report: HeadToHeadReport): string {
       );
     }
   } else {
-    lines.push(`| Concurrent PCs | ${sCol} OS RSS (MiB) | ${rCol} OS RSS (MiB) | RSS Delta | Stock JS Heap (MiB) | RTCI JS Heap (MiB) |`);
-    lines.push("| --- | --- | --- | --- | --- | --- |");
+    lines.push(`| Concurrent PCs | ${sCol} OS RSS (MiB) | ${rCol} OS RSS (MiB) | RSS Delta | Stock Create (ms) | RTCI Create (ms) | Stock JS Heap (MiB) | RTCI JS Heap (MiB) |`);
+    lines.push("| --- | --- | --- | --- | --- | --- | --- | --- |");
     for (let i = 0; i < s.memoryTiers.length; i++) {
       const st = s.memoryTiers[i];
       const rt = r.memoryTiers[i];
       if (!rt) continue;
       lines.push(
-        `| ${st.count} | ${st.osTotalRssMB} | ${rt.osTotalRssMB} | ${pctDelta(st.osTotalRssMB, rt.osTotalRssMB, true)} | ${st.jsHeap?.usedJSHeapMB ?? "n/a"} | ${rt.jsHeap?.usedJSHeapMB ?? "n/a"} |`,
+        `| ${st.count} | ${st.osTotalRssMB} | ${rt.osTotalRssMB} | ${pctDelta(st.osTotalRssMB, rt.osTotalRssMB, true)} | ${st.createMs ?? "-"} | ${rt.createMs ?? "-"} | ${st.jsHeap?.usedJSHeapMB ?? "n/a"} | ${rt.jsHeap?.usedJSHeapMB ?? "n/a"} |`,
+      );
+    }
+    const baseS = s.memoryTiers[0];
+    const topS = s.memoryTiers[s.memoryTiers.length - 1];
+    const baseR = r.memoryTiers[0];
+    const topR = r.memoryTiers[r.memoryTiers.length - 1];
+    if (baseS && topS && baseR && topR && topS.count > 0) {
+      const fmtSigned = (n: number) => `${n >= 0 ? "+" : ""}${n}`;
+      const stockDelta = Number((topS.osTotalRssMB - baseS.osTotalRssMB).toFixed(2));
+      const rtciDelta = Number((topR.osTotalRssMB - baseR.osTotalRssMB).toFixed(2));
+      lines.push("");
+      lines.push(
+        `- **Net OS RSS Growth (0 → ${topS.count} PCs)**: Stock = **${fmtSigned(stockDelta)} MiB** (${(stockDelta / topS.count).toFixed(3)} MiB/PC); ` +
+          `chromium-rtci = **${fmtSigned(rtciDelta)} MiB** (${(rtciDelta / topR.count).toFixed(3)} MiB/PC).`,
       );
     }
   }
@@ -1136,6 +1182,9 @@ function renderMarkdownReport(report: HeadToHeadReport): string {
     `| Bulk Elapsed (ms) | ${s.dataChannel.throughput.elapsedMs} | ${r.dataChannel.throughput.elapsedMs} | ${pctDelta(s.dataChannel.throughput.elapsedMs, r.dataChannel.throughput.elapsedMs, true)} |`,
   );
   lines.push(
+    `| Ping-Pong Mean (ms) | ${s.dataChannel.pingPongRtt.meanMs} | ${r.dataChannel.pingPongRtt.meanMs} | ${pctDelta(s.dataChannel.pingPongRtt.meanMs, r.dataChannel.pingPongRtt.meanMs, true)} |`,
+  );
+  lines.push(
     `| Ping-Pong p50 (ms) | ${s.dataChannel.pingPongRtt.p50Ms} | ${r.dataChannel.pingPongRtt.p50Ms} | ${pctDelta(s.dataChannel.pingPongRtt.p50Ms, r.dataChannel.pingPongRtt.p50Ms, true)} |`,
   );
   lines.push(
@@ -1143,6 +1192,9 @@ function renderMarkdownReport(report: HeadToHeadReport): string {
   );
   lines.push(
     `| Ping-Pong p99 (ms) | ${s.dataChannel.pingPongRtt.p99Ms} | ${r.dataChannel.pingPongRtt.p99Ms} | ${pctDelta(s.dataChannel.pingPongRtt.p99Ms, r.dataChannel.pingPongRtt.p99Ms, true)} |`,
+  );
+  lines.push(
+    `| Ping-Pong Max (ms) | ${s.dataChannel.pingPongRtt.maxMs} | ${r.dataChannel.pingPongRtt.maxMs} | ${pctDelta(s.dataChannel.pingPongRtt.maxMs, r.dataChannel.pingPongRtt.maxMs, true)} |`,
   );
   lines.push("");
 

@@ -104,3 +104,26 @@ deno check bench/run-bench.ts
 ```
 
 Reports are written to `bench/results/latest.md`, `bench/results/latest.json`, and timestamped snapshots.
+
+---
+
+## 4. Measured Head-to-Head Results (Chromium 162, macOS aarch64)
+
+Both binaries are compiled from the exact same Chromium `162.0.8225.0` source tree (`is_debug = false`, `dcheck_always_on = false`), differing only by the GN flag `use_rtci_webrtc = false` (`ContentShell-Stock.app`) vs `use_rtci_webrtc = true` (`ContentShell-Rtci.app`, linking `librtci_chromium_bridge.a` directly in-process inside Blink's `PeerConnectionDependencyFactory::CreatePeerConnection`).
+
+Full report: [`bench/results/native-chromium162-stock-vs-rtci.md`](bench/results/native-chromium162-stock-vs-rtci.md) ([JSON](bench/results/native-chromium162-stock-vs-rtci.json)).
+
+| Benchmark (DTLS 1.3 `FEFC` + PQ `X25519MLKEM768` `4588`) | Stock Chromium 162 (`libwebrtc`) | `chromium-rtci 162` (native `rtci`) | Delta |
+| --- | ---: | ---: | --- |
+| **Call Setup Latency — p50** (20 calls) | 10.7 ms | **5.2 ms** | **-51.4% (2.06× faster)** |
+| **Call Setup Latency — p99** (20 calls) | 55.8 ms | **6.4 ms** | **-88.5% (8.7× faster)** |
+| **Call Setup Latency — Mean** (20 calls) | 16.77 ms | **5.24 ms** | **-68.7% (3.20× faster)** |
+| **DataChannel Bulk Throughput** (10 MiB, 16 KiB chunks) | 253.59 Mbps | **1,018.03 Mbps** | **+301.4% (4.01× faster)** |
+| **DataChannel Bulk Elapsed** (10 MiB) | 330.8 ms | **82.4 ms** | **-75.1%** |
+| **DataChannel Ping-Pong Mean RTT** (500× 64 B) | 0.141 ms | **0.087 ms** | **-38.3%** |
+| **DataChannel Ping-Pong Max RTT** (500× 64 B) | 1.4 ms | **0.2 ms** | **-85.7% (7× lower tail)** |
+| **Net OS RSS Growth** (0 → 50 PCs) | +3.42 MiB (0.068 MiB/PC) | **+3.14 MiB** (0.063 MiB/PC) | **-8.2%** |
+| **50-PC Creation Batch** (25 → 50 tier) | 29.6 ms | **17.8 ms** | **-39.9% faster** |
+| **Framework Binary Size** *(Phase 1 — both stacks linked)* | 299.76 MiB | 321.29 MiB | +7.2% *(until `libwebrtc` stripped in Phase 2)* |
+
+> **Phase 1 Scope Note:** Suites 1–4 exercise the full zero-IPC native Rust `rtci` stack end-to-end inside Blink (ICE, DTLS 1.3, `X25519MLKEM768`, SCTP DataChannels, W3C `getStats()`). Phase 2 will wire Blink video/audio track encode/decode frames into `rtci_cr_pc_write_rtp` (Suite 5) and route sockets through `network::mojom::P2PSocketManager` before stripping `libwebrtc` from the GN graph.

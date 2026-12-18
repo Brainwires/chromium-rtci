@@ -4,6 +4,8 @@
 /out/
 /bench/results/*.json
 /bench/results/*.md
+!/bench/results/preview-chrome-vs-rtci-ext.json
+!/bench/results/preview-chrome-vs-rtci-ext.md
 !.gitkeep
 __pycache__/
 *.pyc

@@ -90,13 +90,14 @@ deno run -A bench/run-bench.ts \
   --stock chromium/src/out/Stock/content_shell \
   --rtci  chromium/src/out/Rtci/content_shell
 
-# Or compare Stock Chrome vs Chrome + `rtci-chrome-ext`:
+# Or compare Stock Chrome vs Chrome + `rtci-chrome-ext` (auto-launching `rtci-chrome-bridge`):
 deno run -A bench/run-bench.ts \
   --stock "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
-  --rtci  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
-  --rtci-label "Chrome + rtci-chrome-ext" \
-  --rtci-ext /path/to/rtci-chrome-ext \
-  --headed
+  --rtci-extension ../rtci-chrome-ext/extension \
+  --rtci-bridge-bin ../rtci-chrome-ext/native-host/target/release/rtci-chrome-bridge \
+  --rtci-bridge-ws ws://127.0.0.1:9477/ws \
+  --rtci-bridge-token bench-token \
+  --out-name preview-chrome-vs-rtci-ext
 
 # Type-check the runner:
 deno check bench/run-bench.ts

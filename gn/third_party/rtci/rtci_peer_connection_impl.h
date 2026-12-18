@@ -1,8 +1,9 @@
 // Copyright 2026 Brainwires. All rights reserved.
 // Use of this source code is governed by a BSD-style license.
 //
-// Chromium C++20 `webrtc::PeerConnectionInterface` implementation backed by
-// the Rust `rtci` WebRTC engine (`librtci_chromium_bridge.a`).
+// Chromium C++20 `webrtc::PeerConnectionInterface` +
+// `webrtc::PeerConnectionFactoryInterface` implementation backed by the Rust
+// `rtci` WebRTC engine (`librtci_chromium_bridge.a`).
 
 #ifndef THIRD_PARTY_RTCI_RTCI_PEER_CONNECTION_IMPL_H_
 #define THIRD_PARTY_RTCI_RTCI_PEER_CONNECTION_IMPL_H_
@@ -11,6 +12,8 @@
 #include <optional>
 
 #include "third_party/rtci/rtci_buildflags.h"
+#include "third_party/webrtc/api/audio_codecs/audio_decoder_factory.h"
+#include "third_party/webrtc/api/audio_codecs/audio_encoder_factory.h"
 #include "third_party/webrtc/api/environment/environment.h"
 #include "third_party/webrtc/api/packet_socket_factory.h"
 #include "third_party/webrtc/api/peer_connection_interface.h"
@@ -39,19 +42,23 @@ struct RtciPeerConnectionDeps {
   // Chromium's sandbox-brokered `IpcNetworkManager` (P2PSocketManager).
   webrtc::NetworkManager* network_manager = nullptr;
   std::optional<webrtc::Environment> env;
-  // Chromium's real HW+SW video codec factories (shared across PCs, matching
-  // stock Chromium's PeerConnectionFactory).
+  // Chromium's real HW+SW video & audio codec factories (shared across PCs).
   std::shared_ptr<webrtc::VideoEncoderFactory> video_encoder_factory;
   std::shared_ptr<webrtc::VideoDecoderFactory> video_decoder_factory;
+  webrtc::scoped_refptr<webrtc::AudioEncoderFactory> audio_encoder_factory;
+  webrtc::scoped_refptr<webrtc::AudioDecoderFactory> audio_decoder_factory;
   std::unique_ptr<webrtc::PeerConnectionTracerInterface> tracer;
 };
 
+// Creates a lightweight `webrtc::PeerConnectionFactoryInterface` that replaces
+// `webrtc::CreateModularPeerConnectionFactory` + `webrtc::EnableMedia`, allowing
+// the linker to dead-strip C++ `libwebrtc`'s PeerConnection/ICE/DTLS/SRTP/SCTP
+// engine from Chromium binaries when `use_rtci_webrtc = true`.
+webrtc::scoped_refptr<webrtc::PeerConnectionFactoryInterface>
+CreateRtciPeerConnectionFactory();
+
 // Creates a `webrtc::PeerConnectionInterface` backed by the native Rust `rtci`
 // engine (DTLS 1.3 + X25519MLKEM768 PQ, aws-lc-rs, sans-I/O core).
-//
-// When `deps.socket_factory` and `deps.network_thread` are provided, all UDP
-// sockets, interface enumeration, and DNS resolution route through Chromium's
-// sandboxed `network::mojom::P2PSocketManager` Mojo IPC.
 webrtc::RTCErrorOr<webrtc::scoped_refptr<webrtc::PeerConnectionInterface>>
 CreateRtciPeerConnection(
     const webrtc::PeerConnectionInterface::RTCConfiguration& config,

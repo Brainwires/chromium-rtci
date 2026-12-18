@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-18T17:38:32.374Z",
+  "generatedAt": "2026-12-18T17:58:59.029Z",
   "platform": "darwin",
   "arch": "aarch64",
   "comparisonMode": "native-chromium-rtci",
@@ -44,12 +44,12 @@
       "runsRequested": 20,
       "failures": 0,
       "count": 20,
-      "minMs": 5.8,
-      "meanMs": 14.045,
-      "p50Ms": 7.6,
-      "p95Ms": 14.8,
-      "p99Ms": 121.3,
-      "maxMs": 121.3
+      "minMs": 8.3,
+      "meanMs": 16.765,
+      "p50Ms": 13.9,
+      "p95Ms": 31.5,
+      "p99Ms": 47.8,
+      "maxMs": 47.8
     },
     "memoryTiers": [
       {
@@ -60,66 +60,66 @@
           "jsHeapSizeLimitMB": 4192
         },
         "osProcessCount": 7,
-        "osBrowserRssMB": 877.8,
+        "osBrowserRssMB": 873.31,
         "osBridgeRssMB": 0,
-        "osTotalRssMB": 877.8,
-        "osRendererAndHelperRssMB": 701.58
+        "osTotalRssMB": 873.31,
+        "osRendererAndHelperRssMB": 697.36
       },
       {
         "count": 1,
-        "createMs": 2.7,
+        "createMs": 2.3,
         "jsHeap": {
           "usedJSHeapMB": 0.97,
           "totalJSHeapMB": 2.05,
           "jsHeapSizeLimitMB": 4192
         },
         "osProcessCount": 7,
-        "osBrowserRssMB": 873.67,
+        "osBrowserRssMB": 869.23,
         "osBridgeRssMB": 0,
-        "osTotalRssMB": 873.67,
-        "osRendererAndHelperRssMB": 697.48
+        "osTotalRssMB": 869.23,
+        "osRendererAndHelperRssMB": 693.28
       },
       {
         "count": 10,
-        "createMs": 12.7,
+        "createMs": 12.1,
         "jsHeap": {
           "usedJSHeapMB": 0.99,
           "totalJSHeapMB": 2.06,
           "jsHeapSizeLimitMB": 4192
         },
         "osProcessCount": 7,
-        "osBrowserRssMB": 875.06,
+        "osBrowserRssMB": 870.55,
         "osBridgeRssMB": 0,
-        "osTotalRssMB": 875.06,
-        "osRendererAndHelperRssMB": 698.88
+        "osTotalRssMB": 870.55,
+        "osRendererAndHelperRssMB": 694.59
       },
       {
         "count": 25,
-        "createMs": 18.6,
+        "createMs": 16.4,
         "jsHeap": {
           "usedJSHeapMB": 1.01,
           "totalJSHeapMB": 2.06,
           "jsHeapSizeLimitMB": 4192
         },
         "osProcessCount": 7,
-        "osBrowserRssMB": 876.98,
+        "osBrowserRssMB": 872.81,
         "osBridgeRssMB": 0,
-        "osTotalRssMB": 876.98,
-        "osRendererAndHelperRssMB": 700.8
+        "osTotalRssMB": 872.81,
+        "osRendererAndHelperRssMB": 696.86
       },
       {
         "count": 50,
-        "createMs": 28.5,
+        "createMs": 29.6,
         "jsHeap": {
           "usedJSHeapMB": 1.03,
           "totalJSHeapMB": 2.32,
           "jsHeapSizeLimitMB": 4192
         },
         "osProcessCount": 7,
-        "osBrowserRssMB": 881.23,
+        "osBrowserRssMB": 876.59,
         "osBridgeRssMB": 0,
-        "osTotalRssMB": 881.23,
-        "osRendererAndHelperRssMB": 705.02
+        "osTotalRssMB": 876.59,
+        "osRendererAndHelperRssMB": 700.67
       }
     ],
     "dataChannel": {
@@ -128,17 +128,17 @@
         "chunkBytes": 16384,
         "chunksReceived": 640,
         "bytesReceived": 10485760,
-        "elapsedMs": 311.2,
-        "mbps": 269.56
+        "elapsedMs": 329.9,
+        "mbps": 254.28
       },
       "pingPongRtt": {
         "count": 500,
         "minMs": 0,
-        "meanMs": 0.139,
+        "meanMs": 0.143,
         "p50Ms": 0.1,
         "p95Ms": 0.2,
-        "p99Ms": 0.2,
-        "maxMs": 1.6
+        "p99Ms": 0.3,
+        "maxMs": 2
       }
     },
     "video": {
@@ -146,12 +146,12 @@
         {
           "streamCount": 1,
           "durationSec": 4,
-          "avgEncodeFpsPerStream": 20,
-          "avgDecodeFpsPerStream": 21,
-          "totalFramesEncoded": 91,
-          "totalFramesDecoded": 91,
+          "avgEncodeFpsPerStream": 22,
+          "avgDecodeFpsPerStream": 23,
+          "totalFramesEncoded": 101,
+          "totalFramesDecoded": 101,
           "totalPacketsLost": 0,
-          "avgJitterMs": 1,
+          "avgJitterMs": 0,
           "dtlsVersion": "FEFC",
           "dtlsCipher": "TLS_AES_128_GCM_SHA256",
           "tlsGroup": 4588,
@@ -160,12 +160,12 @@
         {
           "streamCount": 4,
           "durationSec": 4,
-          "avgEncodeFpsPerStream": 29.75,
-          "avgDecodeFpsPerStream": 29.5,
-          "totalFramesEncoded": 476,
-          "totalFramesDecoded": 476,
+          "avgEncodeFpsPerStream": 30.5,
+          "avgDecodeFpsPerStream": 30,
+          "totalFramesEncoded": 472,
+          "totalFramesDecoded": 472,
           "totalPacketsLost": 0,
-          "avgJitterMs": 0.25,
+          "avgJitterMs": 0.5,
           "dtlsVersion": "FEFC",
           "dtlsCipher": "TLS_AES_128_GCM_SHA256",
           "tlsGroup": 4588,
@@ -174,12 +174,12 @@
         {
           "streamCount": 8,
           "durationSec": 4,
-          "avgEncodeFpsPerStream": 29.88,
-          "avgDecodeFpsPerStream": 29.5,
-          "totalFramesEncoded": 957,
-          "totalFramesDecoded": 954,
+          "avgEncodeFpsPerStream": 29.75,
+          "avgDecodeFpsPerStream": 29.88,
+          "totalFramesEncoded": 952,
+          "totalFramesDecoded": 952,
           "totalPacketsLost": 0,
-          "avgJitterMs": 0.375,
+          "avgJitterMs": 0.125,
           "dtlsVersion": "FEFC",
           "dtlsCipher": "TLS_AES_128_GCM_SHA256",
           "tlsGroup": 4588,
@@ -189,11 +189,11 @@
     }
   },
   "rtci": {
-    "label": "chromium-rtci 162 (native rtci + P2PSocketManager + VP8)",
+    "label": "chromium-rtci 162 (Phase 3: rtci + P2PSocketManager + Opus/VP8, libwebrtc stripped)",
     "mode": "native-chromium-rtci",
     "binaryPath": "/Volumes/Workbench/chromium/builds/ContentShell-Rtci.app/Contents/MacOS/Content Shell",
-    "binarySizeBytes": 340412480,
-    "binarySizeMB": 324.64,
+    "binarySizeBytes": 331749856,
+    "binarySizeMB": 316.38,
     "fingerprint": {
       "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/999.0.0.0 Safari/537.36",
       "rtciChromeExt": null,
@@ -211,82 +211,82 @@
       "runsRequested": 20,
       "failures": 0,
       "count": 20,
-      "minMs": 4.9,
-      "meanMs": 5.39,
-      "p50Ms": 5.4,
-      "p95Ms": 6.2,
-      "p99Ms": 6.4,
-      "maxMs": 6.4
+      "minMs": 4.6,
+      "meanMs": 5.415,
+      "p50Ms": 5.1,
+      "p95Ms": 6.7,
+      "p99Ms": 7.4,
+      "maxMs": 7.4
     },
     "memoryTiers": [
       {
         "count": 0,
         "jsHeap": {
-          "usedJSHeapMB": 1.33,
-          "totalJSHeapMB": 2.58,
+          "usedJSHeapMB": 1,
+          "totalJSHeapMB": 2.3,
           "jsHeapSizeLimitMB": 4192
         },
         "osProcessCount": 7,
-        "osBrowserRssMB": 926.42,
+        "osBrowserRssMB": 898.05,
         "osBridgeRssMB": 0,
-        "osTotalRssMB": 926.42,
-        "osRendererAndHelperRssMB": 753.81
+        "osTotalRssMB": 898.05,
+        "osRendererAndHelperRssMB": 718.77
       },
       {
         "count": 1,
-        "createMs": 1,
+        "createMs": 0.8,
         "jsHeap": {
-          "usedJSHeapMB": 1.33,
-          "totalJSHeapMB": 2.58,
+          "usedJSHeapMB": 1,
+          "totalJSHeapMB": 2.3,
           "jsHeapSizeLimitMB": 4192
         },
         "osProcessCount": 7,
-        "osBrowserRssMB": 926.92,
+        "osBrowserRssMB": 898.11,
         "osBridgeRssMB": 0,
-        "osTotalRssMB": 926.92,
-        "osRendererAndHelperRssMB": 754.31
+        "osTotalRssMB": 898.11,
+        "osRendererAndHelperRssMB": 718.83
       },
       {
         "count": 10,
-        "createMs": 12.2,
+        "createMs": 5.3,
         "jsHeap": {
-          "usedJSHeapMB": 1.35,
-          "totalJSHeapMB": 2.58,
+          "usedJSHeapMB": 1.02,
+          "totalJSHeapMB": 2.3,
           "jsHeapSizeLimitMB": 4192
         },
         "osProcessCount": 7,
-        "osBrowserRssMB": 929.27,
+        "osBrowserRssMB": 895.89,
         "osBridgeRssMB": 0,
-        "osTotalRssMB": 929.27,
-        "osRendererAndHelperRssMB": 756.66
+        "osTotalRssMB": 895.89,
+        "osRendererAndHelperRssMB": 716.61
       },
       {
         "count": 25,
-        "createMs": 16.7,
+        "createMs": 8.6,
         "jsHeap": {
-          "usedJSHeapMB": 1.37,
-          "totalJSHeapMB": 2.59,
+          "usedJSHeapMB": 1.04,
+          "totalJSHeapMB": 2.31,
           "jsHeapSizeLimitMB": 4192
         },
         "osProcessCount": 7,
-        "osBrowserRssMB": 939.7,
+        "osBrowserRssMB": 898.8,
         "osBridgeRssMB": 0,
-        "osTotalRssMB": 939.7,
-        "osRendererAndHelperRssMB": 767.09
+        "osTotalRssMB": 898.8,
+        "osRendererAndHelperRssMB": 719.52
       },
       {
         "count": 50,
-        "createMs": 26.5,
+        "createMs": 16.7,
         "jsHeap": {
-          "usedJSHeapMB": 1.39,
-          "totalJSHeapMB": 2.6,
+          "usedJSHeapMB": 1.06,
+          "totalJSHeapMB": 2.32,
           "jsHeapSizeLimitMB": 4192
         },
         "osProcessCount": 7,
-        "osBrowserRssMB": 957.53,
+        "osBrowserRssMB": 903.34,
         "osBridgeRssMB": 0,
-        "osTotalRssMB": 957.53,
-        "osRendererAndHelperRssMB": 784.92
+        "osTotalRssMB": 903.34,
+        "osRendererAndHelperRssMB": 724.09
       }
     ],
     "dataChannel": {
@@ -295,17 +295,17 @@
         "chunkBytes": 16384,
         "chunksReceived": 640,
         "bytesReceived": 10485760,
-        "elapsedMs": 179.1,
-        "mbps": 468.38
+        "elapsedMs": 169.1,
+        "mbps": 496.07
       },
       "pingPongRtt": {
         "count": 500,
         "minMs": 0,
-        "meanMs": 0.177,
+        "meanMs": 0.155,
         "p50Ms": 0.2,
-        "p95Ms": 0.3,
+        "p95Ms": 0.2,
         "p99Ms": 0.3,
-        "maxMs": 0.5
+        "maxMs": 1.5
       }
     },
     "video": {
@@ -313,12 +313,12 @@
         {
           "streamCount": 1,
           "durationSec": 4,
-          "avgEncodeFpsPerStream": 27,
-          "avgDecodeFpsPerStream": 27,
-          "totalFramesEncoded": 114,
-          "totalFramesDecoded": 114,
+          "avgEncodeFpsPerStream": 23,
+          "avgDecodeFpsPerStream": 23,
+          "totalFramesEncoded": 91,
+          "totalFramesDecoded": 91,
           "totalPacketsLost": 0,
-          "avgJitterMs": 0.389,
+          "avgJitterMs": 0.311,
           "dtlsVersion": "FEFC",
           "dtlsCipher": "TLS_AES_128_GCM_SHA256",
           "tlsGroup": 4588,
@@ -327,12 +327,12 @@
         {
           "streamCount": 4,
           "durationSec": 4,
-          "avgEncodeFpsPerStream": 28.75,
-          "avgDecodeFpsPerStream": 28.75,
-          "totalFramesEncoded": 484,
-          "totalFramesDecoded": 484,
+          "avgEncodeFpsPerStream": 30,
+          "avgDecodeFpsPerStream": 30,
+          "totalFramesEncoded": 482,
+          "totalFramesDecoded": 482,
           "totalPacketsLost": 0,
-          "avgJitterMs": 0.414,
+          "avgJitterMs": 0.264,
           "dtlsVersion": "FEFC",
           "dtlsCipher": "TLS_AES_128_GCM_SHA256",
           "tlsGroup": 4588,
@@ -341,12 +341,12 @@
         {
           "streamCount": 8,
           "durationSec": 4,
-          "avgEncodeFpsPerStream": 29.38,
+          "avgEncodeFpsPerStream": 29.5,
           "avgDecodeFpsPerStream": 29.38,
-          "totalFramesEncoded": 983,
-          "totalFramesDecoded": 983,
+          "totalFramesEncoded": 977,
+          "totalFramesDecoded": 976,
           "totalPacketsLost": 0,
-          "avgJitterMs": 0.217,
+          "avgJitterMs": 0.207,
           "dtlsVersion": "FEFC",
           "dtlsCipher": "TLS_AES_128_GCM_SHA256",
           "tlsGroup": 4588,

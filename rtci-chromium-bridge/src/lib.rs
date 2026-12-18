@@ -1121,6 +1121,7 @@ fn build_peer_connection(
         let mut dc = PeerDriverConfig::on_interfaces(
             AddressSelection::default()
                 .with_user_consent(true)
+                .with_one_per_family(true)
                 .with_loopback_when_alone(true),
         );
         if let Some(mdns) = cfg.mdns_sockets {

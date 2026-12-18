@@ -38,6 +38,9 @@
 #include "third_party/rtci/include/rtci_chromium_bridge.h"
 #include "third_party/webrtc/api/adaptation/resource.h"
 #include "third_party/webrtc/api/async_dns_resolver.h"
+#include "third_party/webrtc/api/audio_codecs/audio_decoder.h"
+#include "third_party/webrtc/api/audio_codecs/audio_encoder.h"
+#include "third_party/webrtc/api/audio_codecs/audio_format.h"
 #include "third_party/webrtc/api/data_channel_event_observer_interface.h"
 #include "third_party/webrtc/api/data_channel_interface.h"
 #include "third_party/webrtc/api/dtls_transport_interface.h"
@@ -73,6 +76,7 @@
 #include "third_party/webrtc/api/video_codecs/video_encoder.h"
 #include "third_party/webrtc/pc/session_description.h"
 #include "third_party/webrtc/rtc_base/async_packet_socket.h"
+#include "third_party/webrtc/rtc_base/buffer.h"
 #include "third_party/webrtc/rtc_base/copy_on_write_buffer.h"
 #include "third_party/webrtc/rtc_base/socket_address.h"
 #include "third_party/webrtc/rtc_base/time_utils.h"
@@ -1418,27 +1422,427 @@ class RtciSctpTransport : public webrtc::SctpTransportInterface {
 // Lightweight RTP Transceiver / Sender / Receiver / Track Shims
 // ============================================================================
 
-class RtciAudioTrack : public webrtc::AudioTrackInterface {
+class RtciAudioSource : public webrtc::AudioSourceInterface {
  public:
-  explicit RtciAudioTrack(std::string id) : id_(std::move(id)) {}
-  std::string kind() const override { return kAudioKind; }
-  std::string id() const override { return id_; }
-  bool enabled() const override { return enabled_; }
-  bool set_enabled(bool enable) override {
-    enabled_ = enable;
-    return true;
-  }
-  TrackState state() const override { return state_; }
+  explicit RtciAudioSource(webrtc::AudioOptions options, bool remote = false)
+      : options_(std::move(options)), remote_(remote) {}
+  SourceState state() const override { return kLive; }
+  bool remote() const override { return remote_; }
   void RegisterObserver(webrtc::ObserverInterface* /*observer*/) override {}
   void UnregisterObserver(webrtc::ObserverInterface* /*observer*/) override {}
-  webrtc::AudioSourceInterface* GetSource() const override { return nullptr; }
-  void AddSink(webrtc::AudioTrackSinkInterface* /*sink*/) override {}
-  void RemoveSink(webrtc::AudioTrackSinkInterface* /*sink*/) override {}
+  void SetVolume(double volume) override {
+    volume_.store(volume, std::memory_order_relaxed);
+  }
+  const webrtc::AudioOptions options() const override { return options_; }
+
+ private:
+  webrtc::AudioOptions options_;
+  bool remote_ = false;
+  std::atomic<double> volume_{1.0};
+};
+
+class RtciAudioTrack : public webrtc::AudioTrackInterface {
+ public:
+  explicit RtciAudioTrack(
+      std::string id,
+      webrtc::scoped_refptr<webrtc::AudioSourceInterface> source = nullptr)
+      : id_(std::move(id)), source_(std::move(source)) {
+    if (!source_) {
+      source_ = webrtc::make_ref_counted<RtciAudioSource>(
+          webrtc::AudioOptions{}, /*remote=*/true);
+    }
+  }
+
+  std::string kind() const override { return kAudioKind; }
+  std::string id() const override { return id_; }
+  bool enabled() const override {
+    return enabled_.load(std::memory_order_acquire);
+  }
+  bool set_enabled(bool enable) override {
+    enabled_.store(enable, std::memory_order_release);
+    return true;
+  }
+  TrackState state() const override {
+    return state_.load(std::memory_order_acquire);
+  }
+  void RegisterObserver(webrtc::ObserverInterface* observer) override {
+    if (!observer) {
+      return;
+    }
+    std::lock_guard<std::mutex> lock(observer_mutex_);
+    if (std::find(observers_.begin(), observers_.end(), observer) ==
+        observers_.end()) {
+      observers_.push_back(observer);
+    }
+  }
+  void UnregisterObserver(webrtc::ObserverInterface* observer) override {
+    if (!observer) {
+      return;
+    }
+    std::lock_guard<std::mutex> lock(observer_mutex_);
+    observers_.erase(
+        std::remove(observers_.begin(), observers_.end(), observer),
+        observers_.end());
+  }
+  webrtc::AudioSourceInterface* GetSource() const override {
+    return source_.get();
+  }
+  void AddSink(webrtc::AudioTrackSinkInterface* sink) override {
+    if (!sink) {
+      return;
+    }
+    if (source_ && !source_->remote()) {
+      source_->AddSink(sink);
+    }
+    std::lock_guard<std::mutex> lock(sink_mutex_);
+    if (std::find(sinks_.begin(), sinks_.end(), sink) == sinks_.end()) {
+      sinks_.push_back(sink);
+    }
+  }
+  void RemoveSink(webrtc::AudioTrackSinkInterface* sink) override {
+    if (!sink) {
+      return;
+    }
+    if (source_ && !source_->remote()) {
+      source_->RemoveSink(sink);
+    }
+    std::lock_guard<std::mutex> lock(sink_mutex_);
+    sinks_.erase(std::remove(sinks_.begin(), sinks_.end(), sink), sinks_.end());
+  }
+
+  void DeliverAudio(const int16_t* pcm,
+                    int sample_rate_hz,
+                    size_t num_channels,
+                    size_t num_frames) {
+    if (!enabled_.load(std::memory_order_acquire) || !pcm || num_frames == 0) {
+      return;
+    }
+    std::lock_guard<std::mutex> lock(sink_mutex_);
+    for (auto* sink : sinks_) {
+      sink->OnData(pcm, /*bits_per_sample=*/16, sample_rate_hz, num_channels,
+                   num_frames, std::nullopt);
+    }
+  }
+
+  void SetEnded() {
+    state_.store(kEnded, std::memory_order_release);
+    std::vector<webrtc::ObserverInterface*> obs_copy;
+    {
+      std::lock_guard<std::mutex> lock(observer_mutex_);
+      obs_copy = observers_;
+    }
+    for (auto* obs : obs_copy) {
+      obs->OnChanged();
+    }
+  }
 
  private:
   std::string id_;
-  bool enabled_ = true;
-  TrackState state_ = kLive;
+  webrtc::scoped_refptr<webrtc::AudioSourceInterface> source_;
+  std::atomic<bool> enabled_{true};
+  std::atomic<TrackState> state_{kLive};
+  std::mutex sink_mutex_;
+  std::vector<webrtc::AudioTrackSinkInterface*> sinks_;
+  std::mutex observer_mutex_;
+  std::vector<webrtc::ObserverInterface*> observers_;
+};
+
+// ============================================================================
+// Audio Send Pipeline: Blink PCM -> Opus AudioEncoder -> RTP (PT=111) -> rtci
+// ============================================================================
+
+class RtciAudioSendPipeline : public webrtc::AudioTrackSinkInterface {
+ public:
+  RtciAudioSendPipeline(
+      std::shared_ptr<SharedBridgeHandle> bridge,
+      uint32_t transceiver_id,
+      webrtc::scoped_refptr<webrtc::AudioEncoderFactory> encoder_factory,
+      webrtc::Environment env)
+      : bridge_(std::move(bridge)),
+        transceiver_id_(transceiver_id),
+        encoder_factory_(std::move(encoder_factory)),
+        env_(std::move(env)),
+        encode_runner_(base::ThreadPool::CreateSequencedTaskRunner(
+            {base::MayBlock(), base::TaskPriority::USER_VISIBLE})) {}
+
+  ~RtciAudioSendPipeline() override { Stop(); }
+
+  void Stop() {
+    if (stopped_.exchange(true, std::memory_order_acq_rel)) {
+      return;
+    }
+    base::WaitableEvent done;
+    encode_runner_->PostTask(
+        FROM_HERE,
+        base::BindOnce(
+            [](RtciAudioSendPipeline* self, base::WaitableEvent* ev) {
+              self->encoder_.reset();
+              self->pcm_accum_.clear();
+              ev->Signal();
+            },
+            base::Unretained(this), base::Unretained(&done)));
+    done.TimedWait(base::Seconds(2));
+  }
+
+  // webrtc::AudioTrackSinkInterface:
+  void OnData(const void* audio_data,
+              int bits_per_sample,
+              int sample_rate,
+              size_t number_of_channels,
+              size_t number_of_frames) override {
+    OnData(audio_data, bits_per_sample, sample_rate, number_of_channels,
+           number_of_frames, std::nullopt);
+  }
+
+  void OnData(
+      const void* audio_data,
+      int bits_per_sample,
+      int sample_rate,
+      size_t number_of_channels,
+      size_t number_of_frames,
+      std::optional<int64_t> /*absolute_capture_timestamp_ms*/) override {
+    if (stopped_.load(std::memory_order_acquire) ||
+        !bridge_->connected.load(std::memory_order_acquire) || !audio_data ||
+        bits_per_sample != 16 || sample_rate <= 0 || number_of_channels == 0 ||
+        number_of_frames == 0) {
+      return;
+    }
+    const size_t total_samples = number_of_frames * number_of_channels;
+    const auto* src = static_cast<const int16_t*>(audio_data);
+    std::vector<int16_t> pcm(src, src + total_samples);
+    encode_runner_->PostTask(
+        FROM_HERE,
+        base::BindOnce(&RtciAudioSendPipeline::EncodePcmOnWorker,
+                       base::Unretained(this), std::move(pcm), sample_rate,
+                       number_of_channels, number_of_frames));
+  }
+
+ private:
+  void EncodePcmOnWorker(std::vector<int16_t> pcm,
+                         int sample_rate,
+                         size_t num_channels,
+                         size_t num_frames) {
+    if (stopped_.load(std::memory_order_acquire) || !encoder_factory_) {
+      return;
+    }
+    if (!encoder_) {
+      webrtc::AudioEncoderFactory::Options opts;
+      opts.payload_type = 111;
+      webrtc::SdpAudioFormat fmt(
+          "opus", 48000, 2, {{"minptime", "10"}, {"useinbandfec", "1"}});
+      encoder_ = encoder_factory_->Create(env_, fmt, opts);
+      if (!encoder_) {
+        return;
+      }
+    }
+
+    const int target_rate = encoder_->SampleRateHz();
+    const size_t target_ch = encoder_->NumChannels();
+    const size_t block_frames = static_cast<size_t>(target_rate / 100);  // 10ms
+    const size_t block_samples = block_frames * target_ch;
+
+    // Convert/resample incoming PCM into target_rate / target_ch interleaved int16.
+    const size_t out_frames =
+        (sample_rate == target_rate)
+            ? num_frames
+            : static_cast<size_t>(
+                  (static_cast<uint64_t>(num_frames) * target_rate) /
+                  static_cast<uint64_t>(sample_rate));
+    for (size_t f = 0; f < out_frames; ++f) {
+      const size_t src_f =
+          (sample_rate == target_rate)
+              ? f
+              : std::min(num_frames - 1,
+                         static_cast<size_t>(
+                             (static_cast<uint64_t>(f) * sample_rate) /
+                             static_cast<uint64_t>(target_rate)));
+      for (size_t c = 0; c < target_ch; ++c) {
+        const size_t src_c = std::min(c, num_channels - 1);
+        pcm_accum_.push_back(pcm[src_f * num_channels + src_c]);
+      }
+    }
+
+    uint32_t ssrc = ssrc_.load(std::memory_order_acquire);
+    if (ssrc == 0) {
+      std::lock_guard<std::mutex> lock(bridge_->mutex);
+      if (bridge_->pc && !bridge_->closed) {
+        ssrc = rtci_cr_pc_transceiver_ssrc(bridge_->pc, transceiver_id_);
+        if (ssrc != 0) {
+          ssrc_.store(ssrc, std::memory_order_release);
+        }
+      }
+    }
+
+    while (pcm_accum_.size() >= block_samples) {
+      webrtc::Buffer encoded;
+      auto info = encoder_->Encode(
+          rtp_ts_, std::span<const int16_t>(pcm_accum_.data(), block_samples),
+          &encoded);
+      rtp_ts_ += static_cast<uint32_t>(block_frames);
+      pcm_accum_.erase(pcm_accum_.begin(),
+                       pcm_accum_.begin() + block_samples);
+
+      if (info.encoded_bytes > 0 && !encoded.empty()) {
+        const uint16_t seq = seq_num_++;
+        const uint8_t pt =
+            static_cast<uint8_t>((info.payload_type > 0 ? info.payload_type : 111) & 0x7F);
+        const uint32_t pkt_ts = info.encoded_timestamp;
+
+        std::vector<uint8_t> pkt(12 + encoded.size());
+        pkt[0] = 0x80;  // V=2
+        pkt[1] = static_cast<uint8_t>((first_packet_ ? 0x80u : 0x00u) | pt);
+        pkt[2] = static_cast<uint8_t>((seq >> 8) & 0xFF);
+        pkt[3] = static_cast<uint8_t>(seq & 0xFF);
+        pkt[4] = static_cast<uint8_t>((pkt_ts >> 24) & 0xFF);
+        pkt[5] = static_cast<uint8_t>((pkt_ts >> 16) & 0xFF);
+        pkt[6] = static_cast<uint8_t>((pkt_ts >> 8) & 0xFF);
+        pkt[7] = static_cast<uint8_t>(pkt_ts & 0xFF);
+        pkt[8] = static_cast<uint8_t>((ssrc >> 24) & 0xFF);
+        pkt[9] = static_cast<uint8_t>((ssrc >> 16) & 0xFF);
+        pkt[10] = static_cast<uint8_t>((ssrc >> 8) & 0xFF);
+        pkt[11] = static_cast<uint8_t>(ssrc & 0xFF);
+        std::memcpy(pkt.data() + 12, encoded.data(), encoded.size());
+        first_packet_ = false;
+
+        std::lock_guard<std::mutex> lock(bridge_->mutex);
+        if (bridge_->pc && !bridge_->closed) {
+          rtci_cr_pc_write_rtp(bridge_->pc, transceiver_id_, pkt.data(),
+                               pkt.size());
+        }
+      }
+    }
+  }
+
+  std::shared_ptr<SharedBridgeHandle> bridge_;
+  const uint32_t transceiver_id_;
+  webrtc::scoped_refptr<webrtc::AudioEncoderFactory> encoder_factory_;
+  webrtc::Environment env_;
+  scoped_refptr<base::SequencedTaskRunner> encode_runner_;
+
+  std::unique_ptr<webrtc::AudioEncoder> encoder_;
+  std::vector<int16_t> pcm_accum_;
+  uint32_t rtp_ts_ = 0;
+  uint16_t seq_num_ = 1;
+  bool first_packet_ = true;
+
+  std::atomic<bool> stopped_{false};
+  std::atomic<uint32_t> ssrc_{0};
+};
+
+// ============================================================================
+// Audio Receive Pipeline: rtci RTP (PT=111) -> Opus AudioDecoder -> RtciAudioTrack
+// ============================================================================
+
+class RtciAudioReceivePipeline {
+ public:
+  RtciAudioReceivePipeline(
+      webrtc::scoped_refptr<RtciAudioTrack> target_track,
+      webrtc::scoped_refptr<webrtc::AudioDecoderFactory> decoder_factory,
+      webrtc::Environment env)
+      : target_track_(std::move(target_track)),
+        decoder_factory_(std::move(decoder_factory)),
+        env_(std::move(env)),
+        decode_runner_(base::ThreadPool::CreateSequencedTaskRunner(
+            {base::MayBlock(), base::TaskPriority::USER_VISIBLE})) {}
+
+  ~RtciAudioReceivePipeline() { Stop(); }
+
+  void Stop() {
+    if (stopped_.exchange(true, std::memory_order_acq_rel)) {
+      return;
+    }
+    base::WaitableEvent done;
+    decode_runner_->PostTask(
+        FROM_HERE,
+        base::BindOnce(
+            [](RtciAudioReceivePipeline* self, base::WaitableEvent* ev) {
+              self->decoder_.reset();
+              ev->Signal();
+            },
+            base::Unretained(this), base::Unretained(&done)));
+    done.TimedWait(base::Seconds(2));
+  }
+
+  void OnRtpPacket(uint32_t /*ssrc*/, std::vector<uint8_t> pkt) {
+    if (stopped_.load(std::memory_order_acquire) || pkt.size() <= 12) {
+      return;
+    }
+    decode_runner_->PostTask(
+        FROM_HERE,
+        base::BindOnce(&RtciAudioReceivePipeline::DecodeRtpOnWorker,
+                       base::Unretained(this), std::move(pkt)));
+  }
+
+ private:
+  void DecodeRtpOnWorker(std::vector<uint8_t> pkt) {
+    if (stopped_.load(std::memory_order_acquire) || pkt.size() <= 12 ||
+        !decoder_factory_) {
+      return;
+    }
+    const uint8_t b0 = pkt[0];
+    if ((b0 >> 6) != 2) {
+      return;
+    }
+    const bool has_padding = (b0 & 0x20) != 0;
+    const bool has_ext = (b0 & 0x10) != 0;
+    const size_t cc = b0 & 0x0F;
+    size_t pos = 12 + cc * 4;
+    if (pos >= pkt.size()) {
+      return;
+    }
+    if (has_ext) {
+      if (pos + 4 > pkt.size()) {
+        return;
+      }
+      const size_t ext_words =
+          (static_cast<size_t>(pkt[pos + 2]) << 8) | pkt[pos + 3];
+      pos += 4 + ext_words * 4;
+      if (pos >= pkt.size()) {
+        return;
+      }
+    }
+    size_t end = pkt.size();
+    if (has_padding) {
+      const uint8_t pad = pkt.back();
+      if (pad == 0 || pad > end - pos) {
+        return;
+      }
+      end -= pad;
+    }
+    if (pos >= end) {
+      return;
+    }
+
+    if (!decoder_) {
+      webrtc::SdpAudioFormat fmt("opus", 48000, 2);
+      decoder_ = decoder_factory_->Create(env_, fmt, std::nullopt);
+      if (!decoder_) {
+        return;
+      }
+    }
+
+    const int rate_hz = decoder_->SampleRateHz();
+    const size_t channels = std::max<size_t>(1, decoder_->Channels());
+    // Opus max frame size is 120ms @ 48 kHz = 5760 frames/channel.
+    std::vector<int16_t> pcm(5760 * channels);
+    webrtc::AudioDecoder::SpeechType speech_type =
+        webrtc::AudioDecoder::kSpeech;
+    const int samples = decoder_->Decode(
+        pkt.data() + pos, end - pos, rate_hz, pcm.size() * sizeof(int16_t),
+        pcm.data(), &speech_type);
+    if (samples > 0 && target_track_) {
+      const size_t frames = static_cast<size_t>(samples) / channels;
+      target_track_->DeliverAudio(pcm.data(), rate_hz, channels, frames);
+    }
+  }
+
+  webrtc::scoped_refptr<RtciAudioTrack> target_track_;
+  webrtc::scoped_refptr<webrtc::AudioDecoderFactory> decoder_factory_;
+  webrtc::Environment env_;
+  scoped_refptr<base::SequencedTaskRunner> decode_runner_;
+
+  std::unique_ptr<webrtc::AudioDecoder> decoder_;
+  std::atomic<bool> stopped_{false};
 };
 
 class RtciVideoTrack : public webrtc::VideoTrackInterface {
@@ -2108,6 +2512,7 @@ class RtciRtpSender : public webrtc::RtpSenderInterface {
       std::shared_ptr<SharedBridgeHandle> bridge,
       uint32_t rtci_transceiver_id,
       std::shared_ptr<webrtc::VideoEncoderFactory> encoder_factory,
+      webrtc::scoped_refptr<webrtc::AudioEncoderFactory> audio_encoder_factory,
       webrtc::Environment env)
       : media_type_(media_type),
         id_(std::move(id)),
@@ -2116,6 +2521,7 @@ class RtciRtpSender : public webrtc::RtpSenderInterface {
         bridge_(std::move(bridge)),
         rtci_transceiver_id_(rtci_transceiver_id),
         encoder_factory_(std::move(encoder_factory)),
+        audio_encoder_factory_(std::move(audio_encoder_factory)),
         env_(std::move(env)) {
     parameters_.encodings = init_send_encodings_;
     if (parameters_.encodings.empty()) {
@@ -2130,19 +2536,29 @@ class RtciRtpSender : public webrtc::RtpSenderInterface {
 
   void DetachAndStop() {
     webrtc::scoped_refptr<webrtc::MediaStreamTrackInterface> old_track;
-    std::unique_ptr<RtciVideoSendPipeline> old_pipeline;
+    std::unique_ptr<RtciVideoSendPipeline> old_video;
+    std::unique_ptr<RtciAudioSendPipeline> old_audio;
     {
       std::lock_guard<std::mutex> lock(mutex_);
       old_track = std::move(track_);
-      old_pipeline = std::move(video_pipeline_);
+      old_video = std::move(video_pipeline_);
+      old_audio = std::move(audio_pipeline_);
     }
-    if (old_track && old_pipeline &&
+    if (old_track && old_video &&
         old_track->kind() == webrtc::MediaStreamTrackInterface::kVideoKind) {
       static_cast<webrtc::VideoTrackInterface*>(old_track.get())
-          ->RemoveSink(old_pipeline.get());
+          ->RemoveSink(old_video.get());
     }
-    if (old_pipeline) {
-      old_pipeline->Stop();
+    if (old_track && old_audio &&
+        old_track->kind() == webrtc::MediaStreamTrackInterface::kAudioKind) {
+      static_cast<webrtc::AudioTrackInterface*>(old_track.get())
+          ->RemoveSink(old_audio.get());
+    }
+    if (old_video) {
+      old_video->Stop();
+    }
+    if (old_audio) {
+      old_audio->Stop();
     }
   }
 
@@ -2161,21 +2577,7 @@ class RtciRtpSender : public webrtc::RtpSenderInterface {
   }
 
   bool SetTrack(webrtc::MediaStreamTrackInterface* track) override {
-    webrtc::scoped_refptr<webrtc::MediaStreamTrackInterface> old_track;
-    std::unique_ptr<RtciVideoSendPipeline> old_pipeline;
-    {
-      std::lock_guard<std::mutex> lock(mutex_);
-      old_track = std::move(track_);
-      old_pipeline = std::move(video_pipeline_);
-    }
-    if (old_track && old_pipeline &&
-        old_track->kind() == webrtc::MediaStreamTrackInterface::kVideoKind) {
-      static_cast<webrtc::VideoTrackInterface*>(old_track.get())
-          ->RemoveSink(old_pipeline.get());
-    }
-    if (old_pipeline) {
-      old_pipeline->Stop();
-    }
+    DetachAndStop();
     if (track) {
       std::lock_guard<std::mutex> lock(mutex_);
       AttachTrackLocked(
@@ -2246,6 +2648,14 @@ class RtciRtpSender : public webrtc::RtpSenderInterface {
           bridge_, rtci_transceiver_id_, encoder_factory_, env_);
       static_cast<webrtc::VideoTrackInterface*>(track_.get())
           ->AddOrUpdateSink(video_pipeline_.get(), webrtc::VideoSinkWants());
+    } else if (track_ && media_type_ == webrtc::MediaType::AUDIO &&
+               track_->kind() ==
+                   webrtc::MediaStreamTrackInterface::kAudioKind &&
+               audio_encoder_factory_) {
+      audio_pipeline_ = std::make_unique<RtciAudioSendPipeline>(
+          bridge_, rtci_transceiver_id_, audio_encoder_factory_, env_);
+      static_cast<webrtc::AudioTrackInterface*>(track_.get())
+          ->AddSink(audio_pipeline_.get());
     }
   }
 
@@ -2259,8 +2669,10 @@ class RtciRtpSender : public webrtc::RtpSenderInterface {
   std::shared_ptr<SharedBridgeHandle> bridge_;
   const uint32_t rtci_transceiver_id_;
   std::shared_ptr<webrtc::VideoEncoderFactory> encoder_factory_;
+  webrtc::scoped_refptr<webrtc::AudioEncoderFactory> audio_encoder_factory_;
   webrtc::Environment env_;
   std::unique_ptr<RtciVideoSendPipeline> video_pipeline_;
+  std::unique_ptr<RtciAudioSendPipeline> audio_pipeline_;
 };
 
 class RtciRtpReceiver : public webrtc::RtpReceiverInterface {
@@ -2269,11 +2681,13 @@ class RtciRtpReceiver : public webrtc::RtpReceiverInterface {
       webrtc::MediaType media_type,
       std::string id,
       webrtc::scoped_refptr<webrtc::MediaStreamTrackInterface> track,
-      webrtc::scoped_refptr<RtciVideoTrack> video_track = nullptr)
+      webrtc::scoped_refptr<RtciVideoTrack> video_track = nullptr,
+      webrtc::scoped_refptr<RtciAudioTrack> audio_track = nullptr)
       : media_type_(media_type),
         id_(std::move(id)),
         track_(std::move(track)),
-        video_track_(std::move(video_track)) {}
+        video_track_(std::move(video_track)),
+        audio_track_(std::move(audio_track)) {}
 
   webrtc::scoped_refptr<webrtc::MediaStreamTrackInterface> track()
       const override {
@@ -2281,6 +2695,9 @@ class RtciRtpReceiver : public webrtc::RtpReceiverInterface {
   }
   webrtc::scoped_refptr<RtciVideoTrack> rtci_video_track() const {
     return video_track_;
+  }
+  webrtc::scoped_refptr<RtciAudioTrack> rtci_audio_track() const {
+    return audio_track_;
   }
   webrtc::MediaType media_type() const override { return media_type_; }
   std::string id() const override { return id_; }
@@ -2303,6 +2720,7 @@ class RtciRtpReceiver : public webrtc::RtpReceiverInterface {
   const std::string id_;
   webrtc::scoped_refptr<webrtc::MediaStreamTrackInterface> track_;
   webrtc::scoped_refptr<RtciVideoTrack> video_track_;
+  webrtc::scoped_refptr<RtciAudioTrack> audio_track_;
   mutable std::mutex mutex_;
   std::vector<std::string> stream_ids_;
 };
@@ -2334,6 +2752,10 @@ class RtciRtpTransceiver : public webrtc::RtpTransceiverInterface {
   void SetCurrentDirection(webrtc::RtpTransceiverDirection dir) {
     std::lock_guard<std::mutex> lock(mutex_);
     current_direction_ = dir;
+  }
+  void SetFiredDirection(webrtc::RtpTransceiverDirection dir) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    fired_direction_ = dir;
   }
 
   webrtc::MediaType media_type() const override { return media_type_; }
@@ -2370,6 +2792,11 @@ class RtciRtpTransceiver : public webrtc::RtpTransceiverInterface {
       const override {
     std::lock_guard<std::mutex> lock(mutex_);
     return current_direction_;
+  }
+  std::optional<webrtc::RtpTransceiverDirection> fired_direction()
+      const override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return fired_direction_;
   }
   webrtc::RTCError StopStandard() override {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -2416,6 +2843,7 @@ class RtciRtpTransceiver : public webrtc::RtpTransceiverInterface {
   bool stopped_ = false;
   webrtc::RtpTransceiverDirection direction_;
   std::optional<webrtc::RtpTransceiverDirection> current_direction_;
+  std::optional<webrtc::RtpTransceiverDirection> fired_direction_;
   std::vector<webrtc::RtpCodecCapability> codec_preferences_;
 };
 
@@ -2443,6 +2871,8 @@ class RtciWebRtcPeerConnection : public webrtc::PeerConnectionInterface {
                                   : webrtc::CreateEnvironment()),
         video_encoder_factory_(std::move(deps.video_encoder_factory)),
         video_decoder_factory_(std::move(deps.video_decoder_factory)),
+        audio_encoder_factory_(std::move(deps.audio_encoder_factory)),
+        audio_decoder_factory_(std::move(deps.audio_decoder_factory)),
         tracer_(std::move(deps.tracer)),
         bridge_(std::make_shared<SharedBridgeHandle>()),
         cb_ctx_(std::make_shared<CallbackContext>()) {
@@ -3297,13 +3727,15 @@ class RtciWebRtcPeerConnection : public webrtc::PeerConnectionInterface {
     auto sender = webrtc::make_ref_counted<RtciRtpSender>(
         media_type, "rtci-sender-" + id_suffix, std::move(track),
         init.stream_ids, init.send_encodings, bridge_, tx_id,
-        video_encoder_factory_, env_);
+        video_encoder_factory_, audio_encoder_factory_, env_);
 
     webrtc::scoped_refptr<webrtc::MediaStreamTrackInterface> recv_track;
     webrtc::scoped_refptr<RtciVideoTrack> rtci_video_track;
+    webrtc::scoped_refptr<RtciAudioTrack> rtci_audio_track;
     if (media_type == webrtc::MediaType::AUDIO) {
-      recv_track = webrtc::make_ref_counted<RtciAudioTrack>(
+      rtci_audio_track = webrtc::make_ref_counted<RtciAudioTrack>(
           "rtci-remote-audio-" + id_suffix);
+      recv_track = rtci_audio_track;
     } else {
       rtci_video_track = webrtc::make_ref_counted<RtciVideoTrack>(
           "rtci-remote-video-" + id_suffix);
@@ -3311,7 +3743,7 @@ class RtciWebRtcPeerConnection : public webrtc::PeerConnectionInterface {
     }
     auto receiver = webrtc::make_ref_counted<RtciRtpReceiver>(
         media_type, "rtci-receiver-" + id_suffix, std::move(recv_track),
-        rtci_video_track);
+        rtci_video_track, rtci_audio_track);
 
     auto transceiver = webrtc::make_ref_counted<RtciRtpTransceiver>(
         tx_id, media_type, std::move(sender), std::move(receiver),
@@ -3323,6 +3755,10 @@ class RtciWebRtcPeerConnection : public webrtc::PeerConnectionInterface {
         std::lock_guard<std::mutex> rx_lock(rx_mutex_);
         video_rx_pipelines_.push_back(std::make_shared<RtciVideoReceivePipeline>(
             bridge_, rtci_video_track, video_decoder_factory_, env_));
+      } else if (rtci_audio_track && audio_decoder_factory_) {
+        std::lock_guard<std::mutex> rx_lock(rx_mutex_);
+        audio_rx_pipelines_.push_back(std::make_shared<RtciAudioReceivePipeline>(
+            rtci_audio_track, audio_decoder_factory_, env_));
       }
     }
     return webrtc::scoped_refptr<webrtc::RtpTransceiverInterface>(transceiver);
@@ -3341,15 +3777,24 @@ class RtciWebRtcPeerConnection : public webrtc::PeerConnectionInterface {
       if (tx->rtci_receiver() && tx->rtci_receiver()->rtci_video_track()) {
         tx->rtci_receiver()->rtci_video_track()->SetEnded();
       }
+      if (tx->rtci_receiver() && tx->rtci_receiver()->rtci_audio_track()) {
+        tx->rtci_receiver()->rtci_audio_track()->SetEnded();
+      }
     }
     std::vector<std::shared_ptr<RtciVideoReceivePipeline>> rx_list;
+    std::vector<std::shared_ptr<RtciAudioReceivePipeline>> audio_rx_list;
     {
       std::lock_guard<std::mutex> rx_lock(rx_mutex_);
       rx_list.swap(video_rx_pipelines_);
       ssrc_to_rx_.clear();
+      audio_rx_list.swap(audio_rx_pipelines_);
+      ssrc_to_audio_rx_.clear();
     }
     for (auto& rx : rx_list) {
       rx->Stop();
+    }
+    for (auto& arx : audio_rx_list) {
+      arx->Stop();
     }
   }
 
@@ -3420,13 +3865,15 @@ class RtciWebRtcPeerConnection : public webrtc::PeerConnectionInterface {
             mtype, "rtci-sender-" + id_suffix, nullptr,
             std::vector<std::string>{},
             std::vector<webrtc::RtpEncodingParameters>{}, bridge_, synth_id,
-            video_encoder_factory_, env_);
+            video_encoder_factory_, audio_encoder_factory_, env_);
 
         webrtc::scoped_refptr<webrtc::MediaStreamTrackInterface> recv_track;
         webrtc::scoped_refptr<RtciVideoTrack> rtci_video_track;
+        webrtc::scoped_refptr<RtciAudioTrack> rtci_audio_track;
         if (mtype == webrtc::MediaType::AUDIO) {
-          recv_track = webrtc::make_ref_counted<RtciAudioTrack>(
+          rtci_audio_track = webrtc::make_ref_counted<RtciAudioTrack>(
               "rtci-remote-audio-" + id_suffix);
+          recv_track = rtci_audio_track;
         } else {
           rtci_video_track = webrtc::make_ref_counted<RtciVideoTrack>(
               "rtci-remote-video-" + id_suffix);
@@ -3434,7 +3881,7 @@ class RtciWebRtcPeerConnection : public webrtc::PeerConnectionInterface {
         }
         auto receiver = webrtc::make_ref_counted<RtciRtpReceiver>(
             mtype, "rtci-receiver-" + id_suffix, std::move(recv_track),
-            rtci_video_track);
+            rtci_video_track, rtci_audio_track);
 
         matched = webrtc::make_ref_counted<RtciRtpTransceiver>(
             synth_id, mtype, std::move(sender), std::move(receiver),
@@ -3445,6 +3892,11 @@ class RtciWebRtcPeerConnection : public webrtc::PeerConnectionInterface {
           video_rx_pipelines_.push_back(
               std::make_shared<RtciVideoReceivePipeline>(
                   bridge_, rtci_video_track, video_decoder_factory_, env_));
+        } else if (rtci_audio_track && audio_decoder_factory_) {
+          std::lock_guard<std::mutex> rx_lock(rx_mutex_);
+          audio_rx_pipelines_.push_back(
+              std::make_shared<RtciAudioReceivePipeline>(
+                  rtci_audio_track, audio_decoder_factory_, env_));
         }
       }
 
@@ -3474,6 +3926,25 @@ class RtciWebRtcPeerConnection : public webrtc::PeerConnectionInterface {
         }
         if (!remote_stream_ids.empty()) {
           matched->rtci_receiver()->SetStreamIds(std::move(remote_stream_ids));
+        }
+      }
+      if (is_remote) {
+        const auto remote_dir = media_desc->direction();
+        const bool remote_sends =
+            (remote_dir == webrtc::RtpTransceiverDirection::kSendRecv ||
+             remote_dir == webrtc::RtpTransceiverDirection::kSendOnly);
+        const auto local_dir = matched->direction();
+        const bool local_sends =
+            (local_dir == webrtc::RtpTransceiverDirection::kSendRecv ||
+             local_dir == webrtc::RtpTransceiverDirection::kSendOnly);
+        if (remote_sends) {
+          matched->SetFiredDirection(
+              local_sends ? webrtc::RtpTransceiverDirection::kSendRecv
+                          : webrtc::RtpTransceiverDirection::kRecvOnly);
+        } else {
+          matched->SetFiredDirection(
+              local_sends ? webrtc::RtpTransceiverDirection::kSendOnly
+                          : webrtc::RtpTransceiverDirection::kInactive);
         }
       }
       if (negotiated) {
@@ -3936,6 +4407,47 @@ class RtciWebRtcPeerConnection : public webrtc::PeerConnectionInterface {
   }
 
   void DispatchInboundRtp(uint32_t ssrc, std::vector<uint8_t> pkt) {
+    if (pkt.size() < 12) {
+      return;
+    }
+    const uint8_t pt = pkt[1] & 0x7F;
+    const bool is_audio =
+        (pt == 111 || pt == 63 || pt == 9 || pt == 0 || pt == 8 || pt == 13);
+    if (is_audio) {
+      std::shared_ptr<RtciAudioReceivePipeline> audio_target;
+      {
+        std::lock_guard<std::mutex> lock(rx_mutex_);
+        auto it = ssrc_to_audio_rx_.find(ssrc);
+        if (it != ssrc_to_audio_rx_.end()) {
+          audio_target = it->second;
+        } else if (!audio_rx_pipelines_.empty()) {
+          for (const auto& candidate : audio_rx_pipelines_) {
+            bool used = false;
+            for (const auto& [existing_ssrc, existing_rx] : ssrc_to_audio_rx_) {
+              if (existing_rx == candidate) {
+                used = true;
+                break;
+              }
+            }
+            if (!used) {
+              audio_target = candidate;
+              break;
+            }
+          }
+          if (!audio_target) {
+            audio_target = audio_rx_pipelines_.front();
+          }
+          if (ssrc != 0 && audio_target) {
+            ssrc_to_audio_rx_[ssrc] = audio_target;
+          }
+        }
+      }
+      if (audio_target) {
+        audio_target->OnRtpPacket(ssrc, std::move(pkt));
+      }
+      return;
+    }
+
     std::shared_ptr<RtciVideoReceivePipeline> target;
     {
       std::lock_guard<std::mutex> lock(rx_mutex_);
@@ -3943,7 +4455,6 @@ class RtciWebRtcPeerConnection : public webrtc::PeerConnectionInterface {
       if (it != ssrc_to_rx_.end()) {
         target = it->second;
       } else if (!video_rx_pipelines_.empty()) {
-        // Assign first unbound video receive pipeline (or fallback to index 0).
         for (const auto& candidate : video_rx_pipelines_) {
           bool used = false;
           for (const auto& [existing_ssrc, existing_rx] : ssrc_to_rx_) {
@@ -4089,6 +4600,8 @@ class RtciWebRtcPeerConnection : public webrtc::PeerConnectionInterface {
   webrtc::Environment env_;
   std::shared_ptr<webrtc::VideoEncoderFactory> video_encoder_factory_;
   std::shared_ptr<webrtc::VideoDecoderFactory> video_decoder_factory_;
+  webrtc::scoped_refptr<webrtc::AudioEncoderFactory> audio_encoder_factory_;
+  webrtc::scoped_refptr<webrtc::AudioDecoderFactory> audio_decoder_factory_;
   std::unique_ptr<RtciChromiumSocketBroker> socket_broker_;
   std::unique_ptr<webrtc::PeerConnectionTracerInterface> tracer_;
   std::unique_ptr<webrtc::DataChannelEventObserverInterface> dc_event_observer_;
@@ -4100,6 +4613,9 @@ class RtciWebRtcPeerConnection : public webrtc::PeerConnectionInterface {
   std::vector<std::shared_ptr<RtciVideoReceivePipeline>> video_rx_pipelines_;
   std::unordered_map<uint32_t, std::shared_ptr<RtciVideoReceivePipeline>>
       ssrc_to_rx_;
+  std::vector<std::shared_ptr<RtciAudioReceivePipeline>> audio_rx_pipelines_;
+  std::unordered_map<uint32_t, std::shared_ptr<RtciAudioReceivePipeline>>
+      ssrc_to_audio_rx_;
 
   std::unique_ptr<webrtc::SessionDescriptionInterface>
       pending_local_description_;
@@ -4128,7 +4644,226 @@ class RtciWebRtcPeerConnection : public webrtc::PeerConnectionInterface {
   std::atomic<bool> ice_restart_pending_{false};
 };
 
+// ============================================================================
+// Lightweight PeerConnectionFactoryInterface (replaces libwebrtc PeerConnectionFactory)
+// ============================================================================
+
+class RtciLocalVideoTrack : public webrtc::VideoTrackInterface {
+ public:
+  RtciLocalVideoTrack(
+      std::string id,
+      webrtc::scoped_refptr<webrtc::VideoTrackSourceInterface> source)
+      : id_(std::move(id)), source_(std::move(source)) {}
+
+  std::string kind() const override { return kVideoKind; }
+  std::string id() const override { return id_; }
+  bool enabled() const override {
+    return enabled_.load(std::memory_order_acquire);
+  }
+  bool set_enabled(bool enable) override {
+    enabled_.store(enable, std::memory_order_release);
+    return true;
+  }
+  TrackState state() const override { return kLive; }
+  void RegisterObserver(webrtc::ObserverInterface* /*observer*/) override {}
+  void UnregisterObserver(webrtc::ObserverInterface* /*observer*/) override {}
+  webrtc::VideoTrackSourceInterface* GetSource() const override {
+    return source_.get();
+  }
+  void AddOrUpdateSink(webrtc::VideoSinkInterface<webrtc::VideoFrame>* sink,
+                       const webrtc::VideoSinkWants& wants) override {
+    if (source_ && sink) {
+      source_->AddOrUpdateSink(sink, wants);
+    }
+  }
+  void RemoveSink(
+      webrtc::VideoSinkInterface<webrtc::VideoFrame>* sink) override {
+    if (source_ && sink) {
+      source_->RemoveSink(sink);
+    }
+  }
+
+ private:
+  std::string id_;
+  webrtc::scoped_refptr<webrtc::VideoTrackSourceInterface> source_;
+  std::atomic<bool> enabled_{true};
+};
+
+class RtciLocalMediaStream : public webrtc::MediaStreamInterface {
+ public:
+  explicit RtciLocalMediaStream(std::string id) : id_(std::move(id)) {}
+  std::string id() const override { return id_; }
+  void RegisterObserver(webrtc::ObserverInterface* /*observer*/) override {}
+  void UnregisterObserver(webrtc::ObserverInterface* /*observer*/) override {}
+  webrtc::AudioTrackVector GetAudioTracks() override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return audio_tracks_;
+  }
+  webrtc::VideoTrackVector GetVideoTracks() override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return video_tracks_;
+  }
+  webrtc::scoped_refptr<webrtc::AudioTrackInterface> FindAudioTrack(
+      const std::string& track_id) override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto& t : audio_tracks_) {
+      if (t->id() == track_id) {
+        return t;
+      }
+    }
+    return nullptr;
+  }
+  webrtc::scoped_refptr<webrtc::VideoTrackInterface> FindVideoTrack(
+      const std::string& track_id) override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto& t : video_tracks_) {
+      if (t->id() == track_id) {
+        return t;
+      }
+    }
+    return nullptr;
+  }
+  bool AddTrack(
+      webrtc::scoped_refptr<webrtc::AudioTrackInterface> track) override {
+    if (!track) {
+      return false;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    audio_tracks_.push_back(std::move(track));
+    return true;
+  }
+  bool AddTrack(
+      webrtc::scoped_refptr<webrtc::VideoTrackInterface> track) override {
+    if (!track) {
+      return false;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    video_tracks_.push_back(std::move(track));
+    return true;
+  }
+  bool RemoveTrack(
+      webrtc::scoped_refptr<webrtc::AudioTrackInterface> track) override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = std::find(audio_tracks_.begin(), audio_tracks_.end(), track);
+    if (it == audio_tracks_.end()) {
+      return false;
+    }
+    audio_tracks_.erase(it);
+    return true;
+  }
+  bool RemoveTrack(
+      webrtc::scoped_refptr<webrtc::VideoTrackInterface> track) override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = std::find(video_tracks_.begin(), video_tracks_.end(), track);
+    if (it == video_tracks_.end()) {
+      return false;
+    }
+    video_tracks_.erase(it);
+    return true;
+  }
+
+ private:
+  std::string id_;
+  std::mutex mutex_;
+  webrtc::AudioTrackVector audio_tracks_;
+  webrtc::VideoTrackVector video_tracks_;
+};
+
+class RtciPeerConnectionFactory
+    : public webrtc::PeerConnectionFactoryInterface {
+ public:
+  void SetOptions(const Options& options) override { options_ = options; }
+
+  webrtc::RTCErrorOr<webrtc::scoped_refptr<webrtc::PeerConnectionInterface>>
+  CreatePeerConnectionOrError(
+      const webrtc::PeerConnectionInterface::RTCConfiguration& /*cfg*/,
+      webrtc::PeerConnectionDependencies /*deps*/) override {
+    return webrtc::RTCError(
+        webrtc::RTCErrorType::UNSUPPORTED_OPERATION,
+        "Use rtci_chromium::CreateRtciPeerConnection under USE_RTCI_WEBRTC");
+  }
+
+  webrtc::RtpCapabilities GetRtpSenderCapabilities(
+      webrtc::MediaType kind) const override {
+    return BuildCapabilities(kind);
+  }
+
+  webrtc::RtpCapabilities GetRtpReceiverCapabilities(
+      webrtc::MediaType kind) const override {
+    return BuildCapabilities(kind);
+  }
+
+  webrtc::scoped_refptr<webrtc::MediaStreamInterface> CreateLocalMediaStream(
+      const std::string& stream_id) override {
+    return webrtc::make_ref_counted<RtciLocalMediaStream>(stream_id);
+  }
+
+  webrtc::scoped_refptr<webrtc::AudioSourceInterface> CreateAudioSource(
+      const webrtc::AudioOptions& options) override {
+    return webrtc::make_ref_counted<RtciAudioSource>(options);
+  }
+
+  webrtc::scoped_refptr<webrtc::VideoTrackInterface> CreateVideoTrack(
+      webrtc::scoped_refptr<webrtc::VideoTrackSourceInterface> source,
+      absl::string_view label) override {
+    return webrtc::make_ref_counted<RtciLocalVideoTrack>(std::string(label),
+                                                         std::move(source));
+  }
+
+  webrtc::scoped_refptr<webrtc::AudioTrackInterface> CreateAudioTrack(
+      const std::string& label,
+      webrtc::AudioSourceInterface* source) override {
+    return webrtc::make_ref_counted<RtciAudioTrack>(
+        label, webrtc::scoped_refptr<webrtc::AudioSourceInterface>(source));
+  }
+
+  void StopAecDump() override {}
+
+ private:
+  static webrtc::RtpCapabilities BuildCapabilities(webrtc::MediaType kind) {
+    webrtc::RtpCapabilities caps;
+    if (kind == webrtc::MediaType::AUDIO) {
+      auto add_audio = [&](const char* name, int clock, int channels) {
+        webrtc::RtpCodecCapability c;
+        c.name = name;
+        c.kind = webrtc::MediaType::AUDIO;
+        c.clock_rate = clock;
+        c.num_channels = channels;
+        caps.codecs.push_back(std::move(c));
+      };
+      add_audio("opus", 48000, 2);
+      add_audio("red", 48000, 2);
+      add_audio("G722", 8000, 1);
+      add_audio("PCMU", 8000, 1);
+      add_audio("PCMA", 8000, 1);
+      add_audio("CN", 8000, 1);
+      add_audio("telephone-event", 48000, 1);
+    } else if (kind == webrtc::MediaType::VIDEO) {
+      auto add_video = [&](const char* name) {
+        webrtc::RtpCodecCapability c;
+        c.name = name;
+        c.kind = webrtc::MediaType::VIDEO;
+        c.clock_rate = 90000;
+        caps.codecs.push_back(std::move(c));
+      };
+      add_video("VP8");
+      add_video("rtx");
+      add_video("VP9");
+      add_video("H264");
+      add_video("AV1");
+    }
+    return caps;
+  }
+
+  Options options_;
+};
+
 }  // namespace
+
+webrtc::scoped_refptr<webrtc::PeerConnectionFactoryInterface>
+CreateRtciPeerConnectionFactory() {
+  return webrtc::make_ref_counted<RtciPeerConnectionFactory>();
+}
 
 RtciPeerConnectionDeps::RtciPeerConnectionDeps() = default;
 RtciPeerConnectionDeps::RtciPeerConnectionDeps(RtciPeerConnectionDeps&&) =

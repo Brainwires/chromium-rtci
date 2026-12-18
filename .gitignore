@@ -1,0 +1,11 @@
+/rtci-chromium-bridge/target/
+/rtci-chromium-bridge/Cargo.lock
+/chromium/
+/out/
+/bench/results/*.json
+/bench/results/*.md
+!.gitkeep
+__pycache__/
+*.pyc
+.DS_Store
+*.swp

@@ -1,0 +1,711 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>chromium-rtci vs Stock Chromium — WebRTC Benchmark Suite</title>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --panel: #161b22;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #58a6ff;
+      --ok: #3fb950;
+      --warn: #d29922;
+      --err: #f85149;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px;
+      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    h1 { margin: 0 0 8px; font-size: 22px; }
+    .subtitle { color: var(--muted); margin-bottom: 20px; font-size: 14px; }
+    .controls {
+      display: flex;
+      gap: 12px;
+      align-items: center;
+      margin-bottom: 20px;
+      flex-wrap: wrap;
+    }
+    button {
+      background: var(--accent);
+      color: #0d1117;
+      border: none;
+      border-radius: 6px;
+      padding: 8px 16px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .status { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 13px; color: var(--accent); }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+      gap: 16px;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 16px;
+    }
+    .card h2 { margin: 0 0 10px; font-size: 15px; color: var(--accent); }
+    pre {
+      margin: 0;
+      padding: 12px;
+      background: #090c10;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      overflow-x: auto;
+      font-size: 12px;
+      max-height: 360px;
+    }
+    #video-stage {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-top: 12px;
+    }
+    #video-stage canvas, #video-stage video {
+      width: 120px;
+      height: 68px;
+      background: #000;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+    }
+  </style>
+</head>
+<body>
+  <h1>chromium-rtci vs Stock Chromium — WebRTC Benchmark Suite</h1>
+  <div class="subtitle">
+    5 live browser benchmarks: Call Setup Latency, Per-PC Memory Scaling, DataChannel Throughput &amp; Tail RTT, Multi-Stream Video Pipeline, and Engine Fingerprint.
+  </div>
+
+  <div class="controls">
+    <button id="btn-run">Run All 5 Benchmarks</button>
+    <span class="status" id="status">Idle</span>
+  </div>
+
+  <div class="grid">
+    <div class="card"><h2>1. Call Setup Latency</h2><pre id="out-setup">Pending</pre></div>
+    <div class="card"><h2>2. Per-PeerConnection Memory Scaling</h2><pre id="out-memory">Pending</pre></div>
+    <div class="card"><h2>3. DataChannel Throughput &amp; Tail RTT</h2><pre id="out-dc">Pending</pre></div>
+    <div class="card"><h2>4. Multi-Stream Video Pipeline</h2><pre id="out-video">Pending</pre></div>
+    <div class="card"><h2>5. Engine Fingerprint</h2><pre id="out-fingerprint">Pending</pre></div>
+  </div>
+
+  <div id="video-stage"></div>
+
+  <script>
+  (() => {
+    const statusEl = document.getElementById("status");
+    const outEls = {
+      setup: document.getElementById("out-setup"),
+      memory: document.getElementById("out-memory"),
+      dc: document.getElementById("out-dc"),
+      video: document.getElementById("out-video"),
+      fingerprint: document.getElementById("out-fingerprint"),
+    };
+    const videoStage = document.getElementById("video-stage");
+
+    function setStatus(msg) {
+      statusEl.textContent = msg;
+    }
+
+    function sleep(ms) {
+      return new Promise((resolve) => setTimeout(resolve, ms));
+    }
+
+    function percentile(sorted, p) {
+      if (!sorted.length) return 0;
+      const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
+      return Number(sorted[idx].toFixed(3));
+    }
+
+    function summarizeMs(samples) {
+      const sorted = [...samples].sort((a, b) => a - b);
+      const sum = sorted.reduce((a, b) => a + b, 0);
+      return {
+        count: sorted.length,
+        minMs: sorted.length ? Number(sorted[0].toFixed(3)) : 0,
+        meanMs: sorted.length ? Number((sum / sorted.length).toFixed(3)) : 0,
+        p50Ms: percentile(sorted, 50),
+        p95Ms: percentile(sorted, 95),
+        p99Ms: percentile(sorted, 99),
+        maxMs: sorted.length ? Number(sorted[sorted.length - 1].toFixed(3)) : 0,
+      };
+    }
+
+    function sampleJsHeap() {
+      const m = performance.memory;
+      if (!m) return null;
+      return {
+        usedJSHeapMB: Number((m.usedJSHeapSize / (1024 * 1024)).toFixed(2)),
+        totalJSHeapMB: Number((m.totalJSHeapSize / (1024 * 1024)).toFixed(2)),
+        jsHeapSizeLimitMB: Number((m.jsHeapSizeLimit / (1024 * 1024)).toFixed(2)),
+      };
+    }
+
+    async function connectPair({ withDataChannel = true, label = "bench", onOffererSetup = null } = {}) {
+      const pc1 = new RTCPeerConnection({ iceServers: [] });
+      const pc2 = new RTCPeerConnection({ iceServers: [] });
+
+      pc1.onicecandidate = (e) => {
+        if (e.candidate) pc2.addIceCandidate(e.candidate).catch(() => {});
+      };
+      pc2.onicecandidate = (e) => {
+        if (e.candidate) pc1.addIceCandidate(e.candidate).catch(() => {});
+      };
+
+      let dc1 = null;
+      let dc2Promise = null;
+      if (withDataChannel) {
+        dc1 = pc1.createDataChannel(label, { ordered: true });
+        dc1.binaryType = "arraybuffer";
+        dc2Promise = new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error("ondatachannel timeout")), 15000);
+          pc2.ondatachannel = (ev) => {
+            clearTimeout(timer);
+            ev.channel.binaryType = "arraybuffer";
+            resolve(ev.channel);
+          };
+        });
+      }
+
+      if (onOffererSetup) {
+        await onOffererSetup(pc1, pc2);
+      }
+
+      const connectedPromise = Promise.all([
+        new Promise((resolve, reject) => {
+          const t = setTimeout(() => reject(new Error("pc1 connect timeout")), 15000);
+          const check = () => {
+            if (pc1.connectionState === "connected" || pc1.iceConnectionState === "connected" || pc1.iceConnectionState === "completed") {
+              clearTimeout(t);
+              resolve();
+            } else if (pc1.connectionState === "failed" || pc1.iceConnectionState === "failed") {
+              clearTimeout(t);
+              reject(new Error("pc1 failed"));
+            }
+          };
+          pc1.onconnectionstatechange = check;
+          pc1.oniceconnectionstatechange = check;
+          check();
+        }),
+        new Promise((resolve, reject) => {
+          const t = setTimeout(() => reject(new Error("pc2 connect timeout")), 15000);
+          const check = () => {
+            if (pc2.connectionState === "connected" || pc2.iceConnectionState === "connected" || pc2.iceConnectionState === "completed") {
+              clearTimeout(t);
+              resolve();
+            } else if (pc2.connectionState === "failed" || pc2.iceConnectionState === "failed") {
+              clearTimeout(t);
+              reject(new Error("pc2 failed"));
+            }
+          };
+          pc2.onconnectionstatechange = check;
+          pc2.oniceconnectionstatechange = check;
+          check();
+        }),
+      ]);
+
+      const offer = await pc1.createOffer();
+      await pc1.setLocalDescription(offer);
+      await pc2.setRemoteDescription(offer);
+      const answer = await pc2.createAnswer();
+      await pc2.setLocalDescription(answer);
+      await pc1.setRemoteDescription(answer);
+
+      await connectedPromise;
+
+      let dc2 = null;
+      if (withDataChannel) {
+        dc2 = await dc2Promise;
+        await Promise.all([
+          dc1.readyState === "open"
+            ? Promise.resolve()
+            : new Promise((resolve, reject) => {
+                const t = setTimeout(() => reject(new Error("dc1 open timeout")), 10000);
+                dc1.onopen = () => { clearTimeout(t); resolve(); };
+              }),
+          dc2.readyState === "open"
+            ? Promise.resolve()
+            : new Promise((resolve, reject) => {
+                const t = setTimeout(() => reject(new Error("dc2 open timeout")), 10000);
+                dc2.onopen = () => { clearTimeout(t); resolve(); };
+              }),
+        ]);
+      }
+
+      return { pc1, pc2, dc1, dc2 };
+    }
+
+    function closePair(pair) {
+      try { pair.dc1?.close(); } catch {}
+      try { pair.dc2?.close(); } catch {}
+      try { pair.pc1?.close(); } catch {}
+      try { pair.pc2?.close(); } catch {}
+    }
+
+    async function extractTransportFingerprint(pc) {
+      const report = await pc.getStats();
+      const transport = [];
+      const candidateTypes = new Set();
+      report.forEach((stat) => {
+        if (stat.type === "transport") {
+          transport.push({
+            id: stat.id,
+            dtlsState: stat.dtlsState ?? null,
+            dtlsRole: stat.dtlsRole ?? null,
+            tlsVersion: stat.tlsVersion ?? null,
+            dtlsCipher: stat.dtlsCipher ?? null,
+            tlsGroup: stat.tlsGroup ?? null,
+            srtpCipher: stat.srtpCipher ?? null,
+            selectedCandidatePairId: stat.selectedCandidatePairId ?? null,
+          });
+        } else if (stat.type === "local-candidate" || stat.type === "remote-candidate") {
+          if (stat.candidateType) candidateTypes.add(stat.candidateType);
+        }
+      });
+      return {
+        transport: transport[0] ?? null,
+        candidateTypes: [...candidateTypes].sort(),
+      };
+    }
+
+    // ------------------------------------------------------------------------
+    // Benchmark 1: Call Setup Latency
+    // ------------------------------------------------------------------------
+    async function benchCallSetup(runs = 20) {
+      setStatus(`Bench 1/5: Call Setup Latency (${runs} runs)...`);
+      const samples = [];
+      let failures = 0;
+
+      for (let i = 0; i < runs; i++) {
+        const t0 = performance.now();
+        let pair = null;
+        try {
+          pair = await connectPair({ withDataChannel: true, label: `setup-${i}` });
+          await new Promise((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error("first ping timeout")), 5000);
+            pair.dc2.onmessage = (ev) => {
+              pair.dc2.send(ev.data);
+            };
+            pair.dc1.onmessage = () => {
+              clearTimeout(timer);
+              resolve();
+            };
+            pair.dc1.send(`ping-${i}`);
+          });
+          samples.push(performance.now() - t0);
+        } catch (err) {
+          failures++;
+          console.error(`Call setup run ${i} failed:`, err);
+        } finally {
+          if (pair) closePair(pair);
+        }
+      }
+
+      const result = {
+        runsRequested: runs,
+        failures,
+        ...summarizeMs(samples),
+      };
+      outEls.setup.textContent = JSON.stringify(result, null, 2);
+      return result;
+    }
+
+    // ------------------------------------------------------------------------
+    // Benchmark 2: Per-PeerConnection Memory Scaling
+    // Also exposed via `window.__rtciBenchSetMemoryTier(n)` so external CDP
+    // runners can sample OS RSS at each exact tier!
+    // ------------------------------------------------------------------------
+    const heldMemoryPcs = [];
+
+    async function setMemoryTier(targetCount) {
+      if (targetCount === 0) {
+        while (heldMemoryPcs.length > 0) {
+          const pc = heldMemoryPcs.pop();
+          try { pc.close(); } catch {}
+        }
+        await sleep(150);
+        return { count: 0, jsHeap: sampleJsHeap() };
+      }
+
+      while (heldMemoryPcs.length > targetCount) {
+        const pc = heldMemoryPcs.pop();
+        try { pc.close(); } catch {}
+      }
+
+      const t0 = performance.now();
+      while (heldMemoryPcs.length < targetCount) {
+        const pc = new RTCPeerConnection({ iceServers: [] });
+        pc.createDataChannel(`mem-${heldMemoryPcs.length}`);
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        heldMemoryPcs.push(pc);
+      }
+      const createMs = Number((performance.now() - t0).toFixed(2));
+      await sleep(100);
+      return {
+        count: heldMemoryPcs.length,
+        createMs,
+        jsHeap: sampleJsHeap(),
+      };
+    }
+
+    async function benchMemoryScaling(tiers = [1, 10, 25, 50]) {
+      setStatus(`Bench 2/5: Per-PeerConnection Memory Scaling (${tiers.join(" -> ")})...`);
+      await setMemoryTier(0);
+      const baseline = { count: 0, jsHeap: sampleJsHeap() };
+      const results = [baseline];
+
+      for (const tier of tiers) {
+        const snap = await setMemoryTier(tier);
+        results.push(snap);
+      }
+
+      await setMemoryTier(0);
+      const out = { tiers: results };
+      outEls.memory.textContent = JSON.stringify(out, null, 2);
+      return out;
+    }
+
+    // ------------------------------------------------------------------------
+    // Benchmark 3: DataChannel Throughput & Tail Latency
+    // ------------------------------------------------------------------------
+    async function benchDataChannel(totalMiB = 10, pingCount = 500) {
+      setStatus(`Bench 3/5: DataChannel Throughput (${totalMiB} MiB) & Tail RTT (${pingCount} pings)...`);
+      const pair = await connectPair({ withDataChannel: true, label: "throughput-bench" });
+      try {
+        const CHUNK_SIZE = 16 * 1024;
+        const totalBytes = totalMiB * 1024 * 1024;
+        const totalChunks = Math.ceil(totalBytes / CHUNK_SIZE);
+        const chunk = new Uint8Array(CHUNK_SIZE);
+        for (let i = 0; i < CHUNK_SIZE; i++) chunk[i] = i & 0xff;
+
+        pair.dc1.bufferedAmountLowThreshold = 256 * 1024;
+        const HIGH_WATER = 1024 * 1024;
+
+        let receivedBytes = 0;
+        let receivedChunks = 0;
+        const recvDone = new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error(`throughput timeout (${receivedBytes}/${totalBytes})`)), 60000);
+          pair.dc2.onmessage = (ev) => {
+            const len = ev.data instanceof ArrayBuffer ? ev.data.byteLength : ev.data.length;
+            receivedBytes += len;
+            receivedChunks++;
+            if (receivedBytes >= totalBytes) {
+              clearTimeout(timer);
+              resolve();
+            }
+          };
+        });
+
+        const t0 = performance.now();
+        for (let i = 0; i < totalChunks; i++) {
+          while (pair.dc1.bufferedAmount > HIGH_WATER) {
+            await new Promise((resolve) => {
+              const onLow = () => {
+                pair.dc1.removeEventListener("bufferedamountlow", onLow);
+                resolve();
+              };
+              pair.dc1.addEventListener("bufferedamountlow", onLow);
+              setTimeout(onLow, 10);
+            });
+          }
+          pair.dc1.send(chunk);
+        }
+        await recvDone;
+        const elapsedMs = performance.now() - t0;
+        const mbps = Number(((receivedBytes * 8) / (elapsedMs / 1000) / 1e6).toFixed(2));
+
+        // Ping-pong tail latency (64-byte packets)
+        const pingPayload = new Uint8Array(64);
+        const rtts = [];
+        pair.dc2.onmessage = (ev) => {
+          pair.dc2.send(ev.data);
+        };
+
+        for (let i = 0; i < pingCount; i++) {
+          const p0 = performance.now();
+          await new Promise((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error(`ping ${i} timeout`)), 5000);
+            pair.dc1.onmessage = () => {
+              clearTimeout(timer);
+              resolve();
+            };
+            pair.dc1.send(pingPayload);
+          });
+          rtts.push(performance.now() - p0);
+        }
+
+        const result = {
+          throughput: {
+            targetMiB: totalMiB,
+            chunkBytes: CHUNK_SIZE,
+            chunksReceived: receivedChunks,
+            bytesReceived: receivedBytes,
+            elapsedMs: Number(elapsedMs.toFixed(2)),
+            mbps,
+          },
+          pingPongRtt: summarizeMs(rtts),
+        };
+        outEls.dc.textContent = JSON.stringify(result, null, 2);
+        return result;
+      } finally {
+        closePair(pair);
+      }
+    }
+
+    // ------------------------------------------------------------------------
+    // Benchmark 4: Multi-Stream Video Pipeline (1 / 4 / 8 concurrent streams)
+    // ------------------------------------------------------------------------
+    function createAnimatedCanvasStream(index, width = 320, height = 180, fps = 30) {
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      videoStage.appendChild(canvas);
+      const ctx = canvas.getContext("2d");
+      let frame = 0;
+      const timerId = setInterval(() => {
+        frame++;
+        const hue = (index * 45 + frame * 3) % 360;
+        ctx.fillStyle = `hsl(${hue}, 65%, 22%)`;
+        ctx.fillRect(0, 0, width, height);
+        ctx.fillStyle = "#ffffff";
+        const x = (frame * 7 + index * 29) % (width - 40);
+        const y = (frame * 5 + index * 19) % (height - 40);
+        ctx.fillRect(x, y, 40, 40);
+        ctx.font = "16px monospace";
+        ctx.fillText(`S${index} F${frame}`, 10, 24);
+      }, Math.round(1000 / fps));
+
+      const stream = canvas.captureStream(fps);
+      return {
+        canvas,
+        stream,
+        stop() {
+          clearInterval(timerId);
+          for (const track of stream.getTracks()) track.stop();
+          canvas.remove();
+        },
+      };
+    }
+
+    async function runVideoTier(streamCount, durationSec = 4) {
+      const streams = [];
+      const pairs = [];
+      const videos = [];
+
+      try {
+        for (let i = 0; i < streamCount; i++) {
+          const src = createAnimatedCanvasStream(i);
+          streams.push(src);
+
+          const videoEl = document.createElement("video");
+          videoEl.muted = true;
+          videoEl.autoplay = true;
+          videoEl.playsInline = true;
+          videoStage.appendChild(videoEl);
+          videos.push(videoEl);
+
+          const pair = await connectPair({
+            withDataChannel: false,
+            onOffererSetup: (pc1, pc2) => {
+              pc2.ontrack = (ev) => {
+                videoEl.srcObject = ev.streams[0] || new MediaStream([ev.track]);
+                videoEl.play().catch(() => {});
+              };
+              for (const track of src.stream.getVideoTracks()) {
+                pc1.addTrack(track, src.stream);
+              }
+            },
+          });
+          pairs.push(pair);
+        }
+
+        await sleep(durationSec * 1000);
+
+        let totalFramesEncoded = 0;
+        let totalFramesDecoded = 0;
+        let totalEncodeFps = 0;
+        let totalDecodeFps = 0;
+        let totalPacketsLost = 0;
+        let jitterSamplesMs = [];
+        let dtlsInfo = null;
+
+        for (const pair of pairs) {
+          const s1 = await pair.pc1.getStats();
+          s1.forEach((st) => {
+            if (st.type === "outbound-rtp" && st.kind === "video") {
+              totalFramesEncoded += st.framesEncoded ?? 0;
+              totalEncodeFps += st.framesPerSecond ?? ((st.framesEncoded ?? 0) / durationSec);
+            }
+          });
+
+          const s2 = await pair.pc2.getStats();
+          s2.forEach((st) => {
+            if (st.type === "inbound-rtp" && st.kind === "video") {
+              totalFramesDecoded += st.framesDecoded ?? 0;
+              totalDecodeFps += st.framesPerSecond ?? ((st.framesDecoded ?? 0) / durationSec);
+              totalPacketsLost += st.packetsLost ?? 0;
+              if (typeof st.jitter === "number") {
+                jitterSamplesMs.push(st.jitter * 1000);
+              }
+            }
+          });
+
+          if (!dtlsInfo) {
+            dtlsInfo = (await extractTransportFingerprint(pair.pc1)).transport;
+          }
+        }
+
+        const avgJitterMs = jitterSamplesMs.length
+          ? Number((jitterSamplesMs.reduce((a, b) => a + b, 0) / jitterSamplesMs.length).toFixed(3))
+          : 0;
+
+        return {
+          streamCount,
+          durationSec,
+          avgEncodeFpsPerStream: Number((totalEncodeFps / streamCount).toFixed(2)),
+          avgDecodeFpsPerStream: Number((totalDecodeFps / streamCount).toFixed(2)),
+          totalFramesEncoded,
+          totalFramesDecoded,
+          totalPacketsLost,
+          avgJitterMs,
+          dtlsVersion: dtlsInfo?.tlsVersion ?? null,
+          dtlsCipher: dtlsInfo?.dtlsCipher ?? null,
+          tlsGroup: dtlsInfo?.tlsGroup ?? null,
+          srtpCipher: dtlsInfo?.srtpCipher ?? null,
+        };
+      } finally {
+        for (const p of pairs) closePair(p);
+        for (const s of streams) s.stop();
+        for (const v of videos) {
+          v.srcObject = null;
+          v.remove();
+        }
+      }
+    }
+
+    async function benchVideoPipeline(tiers = [1, 4, 8], durationSec = 4) {
+      setStatus(`Bench 4/5: Multi-Stream Video Pipeline (${tiers.join(" / ")} streams, ${durationSec}s each)...`);
+      const results = [];
+      for (const count of tiers) {
+        results.push(await runVideoTier(count, durationSec));
+      }
+      const out = { tiers: results };
+      outEls.video.textContent = JSON.stringify(out, null, 2);
+      return out;
+    }
+
+    // ------------------------------------------------------------------------
+    // Benchmark 5: Engine Fingerprint
+    // ------------------------------------------------------------------------
+    async function benchFingerprint() {
+      setStatus("Bench 5/5: Engine Fingerprint...");
+      const pair = await connectPair({ withDataChannel: true, label: "fingerprint" });
+      try {
+        const fp = await extractTransportFingerprint(pair.pc1);
+        const result = {
+          userAgent: navigator.userAgent,
+          rtciChromeExt: window.__RTCI_CHROME_EXT__ ?? null,
+          rtciNativeEngine: window.__RTCI_CHROMIUM_ENGINE__ ?? null,
+          dtlsVersion: fp.transport?.tlsVersion ?? null,
+          dtlsCipher: fp.transport?.dtlsCipher ?? null,
+          tlsGroup: fp.transport?.tlsGroup ?? null,
+          srtpCipher: fp.transport?.srtpCipher ?? null,
+          dtlsRole: fp.transport?.dtlsRole ?? null,
+          candidateTypes: fp.candidateTypes,
+        };
+        outEls.fingerprint.textContent = JSON.stringify(result, null, 2);
+        return result;
+      } finally {
+        closePair(pair);
+      }
+    }
+
+    // ------------------------------------------------------------------------
+    // Orchestrator API (callable by humans via UI or by run-bench.ts via CDP)
+    // ------------------------------------------------------------------------
+    async function runAll(config = {}) {
+      const setupRuns = config.setupRuns ?? 20;
+      const memTiers = config.memTiers ?? [1, 10, 25, 50];
+      const dcMiB = config.dcMiB ?? 10;
+      const dcPings = config.dcPings ?? 500;
+      const videoTiers = config.videoTiers ?? [1, 4, 8];
+      const videoSec = config.videoSec ?? 4;
+      const skipMemory = config.skipMemory ?? false;
+
+      const startedAt = new Date().toISOString();
+      const fingerprint = await benchFingerprint();
+      const callSetup = await benchCallSetup(setupRuns);
+      const memory = skipMemory ? null : await benchMemoryScaling(memTiers);
+      const dataChannel = await benchDataChannel(dcMiB, dcPings);
+      const video = await benchVideoPipeline(videoTiers, videoSec);
+
+      setStatus("Completed all 5 benchmarks.");
+      const summary = {
+        startedAt,
+        completedAt: new Date().toISOString(),
+        fingerprint,
+        callSetup,
+        memory,
+        dataChannel,
+        video,
+      };
+      window.__RTCI_BENCH_RESULT__ = summary;
+      return summary;
+    }
+
+    window.__runRtciBench = runAll;
+    window.__rtciBenchSetMemoryTier = setMemoryTier;
+    window.__rtciBenchSingle = {
+      fingerprint: benchFingerprint,
+      callSetup: benchCallSetup,
+      memory: benchMemoryScaling,
+      dataChannel: benchDataChannel,
+      video: benchVideoPipeline,
+    };
+
+    const btn = document.getElementById("btn-run");
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      try {
+        await runAll();
+      } catch (err) {
+        setStatus(`Error: ${err.message}`);
+        console.error(err);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    // URL query parameter auto-run support
+    const params = new URLSearchParams(location.search);
+    if (params.get("autorun") === "1") {
+      const parseList = (key, fallback) => {
+        const raw = params.get(key);
+        if (!raw) return fallback;
+        return raw.split(",").map((n) => Number(n.trim())).filter((n) => Number.isFinite(n) && n > 0);
+      };
+      runAll({
+        setupRuns: Number(params.get("setupRuns") || 20),
+        memTiers: parseList("memTiers", [1, 10, 25, 50]),
+        dcMiB: Number(params.get("dcMiB") || 10),
+        dcPings: Number(params.get("dcPings") || 500),
+        videoTiers: parseList("videoTiers", [1, 4, 8]),
+        videoSec: Number(params.get("videoSec") || 4),
+      });
+    }
+  })();
+  </script>
+</body>
+</html>

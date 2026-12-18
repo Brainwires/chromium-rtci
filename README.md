@@ -1,0 +1,105 @@
+# `chromium-rtci`
+
+A **Brave-style Chromium patch-overlay**, Rust `staticlib` C11/C++20 bridge (`rtci-chromium-bridge`), and runnable apples-to-apples **`chromium-rtci` vs stock Chromium** WebRTC benchmark suite.
+
+`chromium-rtci` replaces Chromium's bundled C++ `libwebrtc` transport & signaling stack behind `#if BUILDFLAG(USE_RTCI_WEBRTC)` with [**`rtci`**](https://github.com/Brainwires/rtci) — a pure Rust, memory-safe, sans-I/O WebRTC engine featuring **DTLS 1.3 (RFC 9147)**, **post-quantum hybrid key exchange (`X25519MLKEM768` / `SecP384r1MLKEM1024`, RFC 10024)**, `aws-lc-rs` cryptography, and `BehaviourProfile::Chrome`.
+
+---
+
+## Repository Layout
+
+```text
+chromium-rtci/
+├── rtci-chromium-bridge/             # Rust staticlib + C11 header + C++20 Chromium adapter
+│   ├── Cargo.toml                    # crate-type = ["staticlib", "rlib"] (rtci + aws-lc-rs + rtci-stream-driver)
+│   ├── src/lib.rs                    # Zero-panic (catch_unwind) extern "C" ABI on a shared Tokio runtime
+│   ├── include/rtci_chromium_bridge.h# Exact C11/C++20 FFI header
+│   ├── cpp/rtci_peer_connection.{h,cc} # Chromium-style C++20 adapter (#if BUILDFLAG(USE_RTCI_WEBRTC))
+│   └── tests/c_abi_loopback.rs       # End-to-end C ABI loopback test (DTLS 1.3 + PQ + DataChannel + stats)
+├── gn/third_party/rtci/              # Drop-in Chromium GN targets (`use_rtci_webrtc = true`)
+│   ├── BUILD.gn                      # buildflag_header + staticlib linkage + rtci_peer_connection source_set
+│   └── build_cargo_bridge.py         # Optional GN action to build the Rust staticlib automatically
+├── patches/                          # Brave-style minimal Chromium patch overlay
+│   └── README.md                     # Patch series map & overlay instructions
+├── docs/
+│   └── chromium-seam.md              # Blink seam + Chromium renderer P2PSocketManager sandbox broker design
+├── scripts/
+│   └── bootstrap-chromium.sh         # Fetch Chromium, overlay //third_party/rtci, build out/Stock & out/Rtci
+└── bench/                            # Runnable apples-to-apples browser benchmark suite
+    ├── suite.html                    # 5 live WebRTC benchmarks (runnable interactively or via CDP)
+    ├── run-bench.ts                  # Deno CDP harness (real OS RSS, binary sizes, Markdown + JSON reports)
+    └── results/                      # Generated head-to-head benchmark reports
+```
+
+---
+
+## 1. Building & Testing `rtci-chromium-bridge`
+
+```bash
+cd rtci-chromium-bridge
+
+# Run end-to-end C ABI loopback test (DTLS 1.3 + X25519MLKEM768 + DataChannel + W3C stats)
+CARGO_BUILD_JOBS=1 cargo test
+
+# Lint with clippy
+CARGO_BUILD_JOBS=1 cargo clippy --all-targets -- -D warnings
+
+# Build release staticlib (`target/release/librtci_chromium_bridge.a`)
+CARGO_BUILD_JOBS=1 cargo build --release --lib
+
+# Verify C11 & C++20 header + adapter syntax cleanly
+cc  -std=c11   -Wall -Wextra -Werror -fsyntax-only -x c   include/rtci_chromium_bridge.h
+c++ -std=c++20 -Wall -Wextra -Werror -fsyntax-only -x c++ include/rtci_chromium_bridge.h
+c++ -std=c++20 -Wall -Wextra -Werror -fsyntax-only -Iinclude -Icpp -DRTCI_STANDALONE_BUILD cpp/rtci_peer_connection.cc
+```
+
+---
+
+## 2. Building Stock Chromium vs `chromium-rtci` Side-by-Side
+
+Because every Chromium patch is gated behind `#if BUILDFLAG(USE_RTCI_WEBRTC)`, a single shallow Chromium checkout builds both stock Chromium (`out/Stock`) and `chromium-rtci` (`out/Rtci`):
+
+```bash
+# Requires depot_tools (`fetch`, `gclient`, `gn`, `autoninja`) and Rust >= 1.89
+./scripts/bootstrap-chromium.sh --jobs 8
+
+# Or build lightweight `content_shell` binaries only for rapid benchmarking:
+./scripts/bootstrap-chromium.sh --content-shell-only --jobs 8
+```
+
+See [`docs/chromium-seam.md`](docs/chromium-seam.md) for the exact Blink integration seam (`PeerConnectionDependencyFactory`, `RTCPeerConnectionHandler`) and how Chromium's renderer sandbox brokers UDP/TCP sockets through `network::mojom::P2PSocketManager` into `rtci_stream_driver::runtime::Runtime`.
+
+---
+
+## 3. Running the Head-to-Head Benchmark Suite
+
+[`bench/run-bench.ts`](bench/run-bench.ts) drives two Chromium binaries side-by-side over Chrome DevTools Protocol (CDP), serves [`bench/suite.html`](bench/suite.html) locally, measures **real OS RSS (`ps -axo pid=,ppid=,rss=,comm=`)** across the entire browser + renderer + network/utility process tree at `0 → 1 → 10 → 25 → 50` concurrent `RTCPeerConnection` instances, compares binary sizes, and writes Markdown + JSON reports to `bench/results/`.
+
+### Included Benchmarks
+1. **Call Setup Latency**: 20 consecutive offer/answer → ICE → DTLS → first DataChannel ping roundtrip (min / mean / p50 / p95 / p99 / max ms)
+2. **Per-PeerConnection Memory Scaling**: `0 → 1 → 10 → 25 → 50` concurrent PCs with real OS RSS + V8 JS heap sampling
+3. **DataChannel Throughput & Tail Latency**: 10 MiB ordered 16 KiB chunks (Mbps) + 500× 64 B ping-pong RTTs (p50 / p95 / p99 ms)
+4. **Multi-Stream Video Pipeline**: 1 / 4 / 8 concurrent animated canvas `captureStream(30)` streams measuring encode/decode FPS, jitter, packet loss, and DTLS stats
+5. **Engine Fingerprint**: `getStats()` DTLS version/cipher, `tlsGroup` (e.g. `X25519MLKEM768`), SRTP cipher, candidate types, and extension/engine markers
+
+### Run via Deno
+
+```bash
+# Compare side-by-side Chromium builds (`out/Stock` vs `out/Rtci`):
+deno run -A bench/run-bench.ts \
+  --stock chromium/src/out/Stock/content_shell \
+  --rtci  chromium/src/out/Rtci/content_shell
+
+# Or compare Stock Chrome vs Chrome + `rtci-chrome-ext`:
+deno run -A bench/run-bench.ts \
+  --stock "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+  --rtci  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+  --rtci-label "Chrome + rtci-chrome-ext" \
+  --rtci-ext /path/to/rtci-chrome-ext \
+  --headed
+
+# Type-check the runner:
+deno check bench/run-bench.ts
+```
+
+Reports are written to `bench/results/latest.md`, `bench/results/latest.json`, and timestamped snapshots.

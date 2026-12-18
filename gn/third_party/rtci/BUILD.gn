@@ -1,0 +1,145 @@
+# Copyright 2026 Brainwires. All rights reserved.
+# Use of this source code is governed by a BSD-style license.
+#
+# Drop-in Chromium GN build file: overlay at `//third_party/rtci/BUILD.gn`.
+#
+# Usage in `args.gn`:
+#   use_rtci_webrtc = true
+#   rtci_bridge_prebuilt_dir = "//third_party/rtci/prebuilt"  # optional
+
+import("//build/buildflag_header.gni")
+import("//build/config/rust.gni")
+
+declare_args() {
+  # Replaces Blink's libwebrtc PeerConnection backend with the Rust `rtci`
+  # engine (DTLS 1.3 + X25519MLKEM768 PQ, sans-I/O core, aws-lc-rs crypto).
+  use_rtci_webrtc = false
+
+  # Directory containing a Cargo-built `librtci_chromium_bridge.a` (or `.lib`
+  # on Windows). Populated automatically by `scripts/bootstrap-chromium.sh`.
+  # When empty, GN invokes `cargo build --release` via `:build_rtci_bridge`.
+  rtci_bridge_prebuilt_dir = ""
+}
+
+buildflag_header("rtci_buildflags") {
+  header = "rtci_buildflags.h"
+  flags = [ "USE_RTCI_WEBRTC=$use_rtci_webrtc" ]
+}
+
+config("rtci_public_config") {
+  include_dirs = [
+    "include",
+    "cpp",
+  ]
+}
+
+if (use_rtci_webrtc) {
+  if (rtci_bridge_prebuilt_dir != "") {
+    config("rtci_staticlib_link_config") {
+      if (is_win) {
+        libs = [
+          rebase_path("$rtci_bridge_prebuilt_dir/rtci_chromium_bridge.lib",
+                      root_build_dir),
+          "ws2_32.lib",
+          "userenv.lib",
+          "ntdll.lib",
+          "bcrypt.lib",
+        ]
+      } else if (is_mac) {
+        libs = [
+          rebase_path("$rtci_bridge_prebuilt_dir/librtci_chromium_bridge.a",
+                      root_build_dir),
+        ]
+        frameworks = [
+          "Security.framework",
+          "CoreFoundation.framework",
+          "SystemConfiguration.framework",
+        ]
+      } else {
+        libs = [
+          rebase_path("$rtci_bridge_prebuilt_dir/librtci_chromium_bridge.a",
+                      root_build_dir),
+          "dl",
+          "pthread",
+          "m",
+        ]
+      }
+    }
+
+    group("rtci_chromium_bridge_staticlib") {
+      public_configs = [
+        ":rtci_public_config",
+        ":rtci_staticlib_link_config",
+      ]
+    }
+  } else {
+    _bridge_lib_name = "librtci_chromium_bridge.a"
+    if (is_win) {
+      _bridge_lib_name = "rtci_chromium_bridge.lib"
+    }
+    _bridge_output = "$target_gen_dir/$_bridge_lib_name"
+
+    action("build_rtci_bridge_staticlib") {
+      script = "//third_party/rtci/build_cargo_bridge.py"
+      outputs = [ _bridge_output ]
+      args = [
+        "--manifest-path",
+        rebase_path("Cargo.toml", root_build_dir),
+        "--out-file",
+        rebase_path(_bridge_output, root_build_dir),
+        "--target-dir",
+        rebase_path("$target_gen_dir/cargo-target", root_build_dir),
+        "--profile",
+        "release",
+      ]
+    }
+
+    config("rtci_generated_staticlib_config") {
+      libs = [ rebase_path(_bridge_output, root_build_dir) ]
+      if (is_mac) {
+        frameworks = [
+          "Security.framework",
+          "CoreFoundation.framework",
+          "SystemConfiguration.framework",
+        ]
+      } else if (is_linux) {
+        libs += [
+          "dl",
+          "pthread",
+          "m",
+        ]
+      }
+    }
+
+    group("rtci_chromium_bridge_staticlib") {
+      public_deps = [ ":build_rtci_bridge_staticlib" ]
+      public_configs = [
+        ":rtci_public_config",
+        ":rtci_generated_staticlib_config",
+      ]
+    }
+  }
+
+  # Chromium C++20 adapter target consumed by
+  # `//third_party/blink/renderer/modules/peerconnection`.
+  source_set("rtci_peer_connection") {
+    sources = [
+      "cpp/rtci_peer_connection.cc",
+      "cpp/rtci_peer_connection.h",
+      "include/rtci_chromium_bridge.h",
+    ]
+
+    public_deps = [
+      ":rtci_buildflags",
+      ":rtci_chromium_bridge_staticlib",
+    ]
+
+    public_configs = [ ":rtci_public_config" ]
+  }
+} else {
+  # Stub target when `use_rtci_webrtc = false` so Blink's BUILD.gn can depend
+  # unconditionally on `//third_party/rtci:rtci_peer_connection`.
+  group("rtci_peer_connection") {
+    public_deps = [ ":rtci_buildflags" ]
+  }
+}

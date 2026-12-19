@@ -231,45 +231,26 @@ func roundedRectPath(_ rect: CGRect, radius: CGFloat) -> CGPath {
     return CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
 }
 
-let srcArt = loadCGImage(args.iconSource)
+let srcArt = loadCGImage(args.squirclePng)
 
-// 1. Render a tight, crisp rounded-squircle icon (94% fill, no huge Dock margin)
-//    Great for favicons, WebUI <img>, wordmarks, product_logo.svg, etc.
-func renderTightIcon(size: Int, cornerRatio: CGFloat = 0.225, paddingRatio: CGFloat = 0.03, borderGlow: Bool = true) -> CGImage {
+// 1. Render pure transparent floating rings (zero dark box, zero border)
+func renderTightIcon(size: Int, paddingRatio: CGFloat = 0.02) -> CGImage {
     let ctx = makeContext(w: size, h: size)
     let pad = CGFloat(size) * paddingRatio
     let rect = CGRect(x: pad, y: pad, width: CGFloat(size) - 2 * pad, height: CGFloat(size) - 2 * pad)
-    let radius = rect.width * cornerRatio
-    let clip = roundedRectPath(rect, radius: radius)
-
-    ctx.saveGState()
-    ctx.addPath(clip)
-    ctx.clip()
-    // Slight zoom into icon-source.jpg so the glowing rings fill the squircle boldly
-    let inset = -rect.width * 0.03
-    ctx.draw(srcArt, in: rect.insetBy(dx: inset, dy: inset))
-    ctx.restoreGState()
-
-    if borderGlow && size >= 32 {
-        ctx.saveGState()
-        ctx.addPath(clip)
-        ctx.setStrokeColor(CGColor(red: 0.35, green: 0.80, blue: 1.0, alpha: 0.28))
-        ctx.setLineWidth(max(1.0, CGFloat(size) * 0.012))
-        ctx.strokePath()
-        ctx.restoreGState()
-    }
+    ctx.draw(srcArt, in: rect)
     return ctx.makeImage()!
 }
 
-// Emit standard sizes (tight squircle for crisp small-to-medium UI usage)
-for sz in [16, 24, 32, 48, 64, 128, 176, 256, 512, 600] {
+// Emit standard sizes (transparent floating rings)
+for sz in [16, 24, 32, 48, 64, 128, 176, 192, 256, 512, 600] {
     savePNG(renderTightIcon(size: sz), to: "\(args.outDir)/icon_\(sz).png")
 }
 
 // 2. Render wordmark banners: "[icon] Chromium RTCI"
 func renderWordmark(w: Int, h: Int, iconSize: CGFloat, fontSize: CGFloat, darkText: Bool, outPath: String) {
     let ctx = makeContext(w: w, h: h)
-    let icon = renderTightIcon(size: Int(ceil(iconSize * 2)), paddingRatio: 0.02, borderGlow: true)
+    let icon = renderTightIcon(size: Int(ceil(iconSize * 2)), paddingRatio: 0.0)
     let iconY = (CGFloat(h) - iconSize) / 2.0
     let iconX: CGFloat = 1.0
     ctx.draw(icon, in: CGRect(x: iconX, y: iconY, width: iconSize, height: iconSize))
@@ -379,12 +360,12 @@ if FileManager.default.fileExists(atPath: args.showcaseSrc) {
     ctx.fillPath()
     ctx.restoreGState()
 
-    // Draw our glowing squircle icon centered in the dock tile above the original pill
-    let iconSize: CGFloat = 246
+    // Draw our floating transparent rings centered in the dock tile above the original pill
+    let iconSize: CGFloat = 252
     let iconRect = CGRect(x: CGFloat(w)/2.0 - iconSize/2.0,
                           y: coverRect.minY + (coverRect.height - iconSize) / 2.0,
                           width: iconSize, height: iconSize)
-    let iconImg = renderTightIcon(size: 512, cornerRatio: 0.225, paddingRatio: 0.01, borderGlow: true)
+    let iconImg = renderTightIcon(size: 512, paddingRatio: 0.0)
     ctx.saveGState()
     ctx.setShadow(offset: CGSize(width: 0, height: -8), blur: 18,
                   color: CGColor(red: 0, green: 0, blue: 0, alpha: 0.35))
@@ -498,7 +479,7 @@ def main():
     brand_dir.mkdir(parents=True, exist_ok=True)
 
     icon_source = assets_dir / "icon-source.jpg"
-    squircle_png = assets_dir / "ChromiumRTCI-1024.png"
+    squircle_png = assets_dir / "ChromiumRTCI-transparent-1024.png"
 
     showcase_src = args.showcase_src
     if not showcase_src and args.apply_to:
@@ -521,6 +502,25 @@ def main():
     (brand_dir / "product_logo.svg").write_text(build_product_logo_svg(icon_256))
     (brand_dir / "product_logo_animation.svg").write_text(build_product_logo_animation_svg(icon_256))
     (brand_dir / "chrome_logo_dark.svg").write_text(build_chrome_logo_dark_svg())
+
+    # Generate C++ embedded 192x192 PNG header for chrome://whats-new/
+    icon_192_bytes = (brand_dir / "icon_192.png").read_bytes()
+    hex_rows = []
+    for i in range(0, len(icon_192_bytes), 12):
+        chunk = icon_192_bytes[i:i + 12]
+        hex_rows.append("  " + ", ".join(f"0x{b:02x}" for b in chunk) + ",")
+    whats_new_hdr = (
+        "// Auto-generated transparent 192x192 PNG for chrome://whats-new/\n"
+        "#ifndef THIRD_PARTY_RTCI_RTCI_WHATS_NEW_ICON_H_\n"
+        "#define THIRD_PARTY_RTCI_RTCI_WHATS_NEW_ICON_H_\n\n"
+        "#include <stdint.h>\n\n"
+        "inline constexpr uint8_t kRtciWhatsNewIconPng[] = {\n"
+        + "\n".join(hex_rows)
+        + "\n};\n\n"
+        "#endif  // THIRD_PARTY_RTCI_RTCI_WHATS_NEW_ICON_H_\n"
+    )
+    gn_icon_hdr = repo_root / "gn/third_party/rtci/rtci_whats_new_icon.h"
+    gn_icon_hdr.write_text(whats_new_hdr)
 
     # Generate Chromium .icon vector icon files
     (brand_dir / "omnibox_chrome_product.icon").write_text(build_chromium_icon_file(24, multicolor=False))
@@ -588,11 +588,13 @@ def main():
             (brand_dir / "version_logo_2x.png",     src / "components/resources/default_200_percent/chromium/product_logo.png"),
             (brand_dir / "version_logo_white_2x.png", src / "components/resources/default_200_percent/chromium/product_logo_white.png"),
 
-            # chrome://intro dock showcase illustration & dark-mode WebUI toolbar logo
+            # chrome://intro dock showcase illustration, dark-mode WebUI toolbar logo, & whats-new header
             (brand_dir / "refresh_showcase_illustration_chromium.png",
              src / "chrome/browser/resources/intro/images/refresh_showcase_illustration_chromium.png"),
             (brand_dir / "chrome_logo_dark.svg",
              src / "ui/webui/resources/images/chrome_logo_dark.svg"),
+            (gn_icon_hdr,
+             src / "third_party/rtci/rtci_whats_new_icon.h"),
 
             # Vector icons (.icon)
             (brand_dir / "omnibox_chrome_product.icon",             src / "components/omnibox/browser/vector_icons/chrome_product.icon"),

@@ -227,7 +227,7 @@ index 76f7dcd697..fcb6e97d4b 100644
      if (!browser_->IsActive()) {
        return;
 diff --git a/chrome/browser/ui/webui/whats_new/whats_new_ui.cc b/chrome/browser/ui/webui/whats_new/whats_new_ui.cc
-index 64a3b442ad..07bdeae900 100644
+index 64a3b442ad..fefd2c0239 100644
 --- a/chrome/browser/ui/webui/whats_new/whats_new_ui.cc
 +++ b/chrome/browser/ui/webui/whats_new/whats_new_ui.cc
 @@ -42,6 +42,10 @@
@@ -241,7 +241,7 @@ index 64a3b442ad..07bdeae900 100644
  #include "ui/base/page_transition_types.h"
  #include "ui/base/resource/resource_bundle.h"
  #include "ui/base/webui/web_ui_util.h"
-@@ -59,6 +63,384 @@ void CreateAndAddWhatsNewUIHtmlSource(Profile* profile, bool enable_staging) {
+@@ -59,6 +63,383 @@ void CreateAndAddWhatsNewUIHtmlSource(Profile* profile, bool enable_staging) {
    content::WebUIDataSource* source = content::WebUIDataSource::CreateAndAdd(
        profile, chrome::kChromeUIWhatsNewHost);
  
@@ -417,8 +417,7 @@ index 64a3b442ad..07bdeae900 100644
 +    .hero img {
 +      width: 96px;
 +      height: 96px;
-+      border-radius: 22px;
-+      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
++      filter: drop-shadow(0 12px 28px rgba(0, 190, 255, 0.28));
 +      flex-shrink: 0;
 +    }
 +    .badge {
@@ -626,7 +625,7 @@ index 64a3b442ad..07bdeae900 100644
    webui::SetupWebUIDataSource(source, kWhatsNewResources,
                                IDR_WHATS_NEW_WHATS_NEW_HTML);
  
-@@ -75,6 +457,7 @@ void CreateAndAddWhatsNewUIHtmlSource(Profile* profile, bool enable_staging) {
+@@ -75,6 +456,7 @@ void CreateAndAddWhatsNewUIHtmlSource(Profile* profile, bool enable_staging) {
            ? "frame-src chrome://webui-test https://www.google.com/ "
              "https://chrome-staging.corp.google.com/;"
            : "frame-src chrome://webui-test https://www.google.com/;");

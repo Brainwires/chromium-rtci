@@ -270,10 +270,12 @@ if [[ "${APPLY_BRANDING}" -eq 1 && -d "${REPO_ROOT}/assets" ]]; then
 
     cp "${BRAND_DIR}/icon_16.png"          "${THEME_DIR}/default_100_percent/chromium/product_logo_16.png"
     cp "${BRAND_DIR}/icon_32.png"          "${THEME_DIR}/default_100_percent/chromium/product_logo_32.png"
+    cp "${BRAND_DIR}/icon_16.png"          "${THEME_DIR}/default_100_percent/common/favicon_ntp.png"
     cp "${BRAND_DIR}/name_22_1x.png"       "${THEME_DIR}/default_100_percent/chromium/product_logo_name_22.png"
     cp "${BRAND_DIR}/name_22_white_1x.png" "${THEME_DIR}/default_100_percent/chromium/product_logo_name_22_white.png"
     cp "${BRAND_DIR}/icon_32.png"          "${THEME_DIR}/default_200_percent/chromium/product_logo_16.png"
     cp "${BRAND_DIR}/icon_64.png"          "${THEME_DIR}/default_200_percent/chromium/product_logo_32.png"
+    cp "${BRAND_DIR}/icon_32.png"          "${THEME_DIR}/default_200_percent/common/favicon_ntp.png"
     cp "${BRAND_DIR}/name_22_2x.png"       "${THEME_DIR}/default_200_percent/chromium/product_logo_name_22.png"
     cp "${BRAND_DIR}/name_22_white_2x.png" "${THEME_DIR}/default_200_percent/chromium/product_logo_name_22_white.png"
 

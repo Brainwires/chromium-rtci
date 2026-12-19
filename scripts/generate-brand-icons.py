@@ -442,6 +442,10 @@ def patch_webui_icons_ts(src_root: Path):
     d16 = build_svg_d(scale=16.0 / 24.0)
     d960 = build_svg_d(scale=960.0 / 24.0, tx=0.0, ty=-960.0)
 
+    def write_if_changed(path: Path, new_text: str):
+        if path.read_text() != new_text:
+            path.write_text(new_text)
+
     # 1. chrome/browser/resources/settings/icons.html.ts (2 occurrences, both size=20)
     p = src_root / "chrome/browser/resources/settings/icons.html.ts"
     txt = p.read_text()
@@ -451,7 +455,7 @@ def patch_webui_icons_ts(src_root: Path):
         txt,
     )
     assert n == 2, f"Expected 2 chrome-product icons in settings/icons.html.ts, got {n}"
-    p.write_text(new_txt)
+    write_if_changed(p, new_txt)
 
     # 2. ui/webui/resources/cr_elements/icons.html.ts (one 24x24, one viewBox="0 -960 960 960")
     p = src_root / "ui/webui/resources/cr_elements/icons.html.ts"
@@ -467,7 +471,7 @@ def patch_webui_icons_ts(src_root: Path):
         new_txt,
     )
     assert n1 == 1 and n2 == 1, f"Expected 1+1 chrome-product icons in cr_elements/icons.html.ts, got {n1}+{n2}"
-    p.write_text(new_txt)
+    write_if_changed(p, new_txt)
 
     # 3. chrome/browser/resources/webui_browser/icons.html.ts (2 occurrences, viewBox="0 0 16 16")
     p = src_root / "chrome/browser/resources/webui_browser/icons.html.ts"
@@ -478,7 +482,7 @@ def patch_webui_icons_ts(src_root: Path):
         txt,
     )
     assert n == 2, f"Expected 2 chrome-product icons in webui_browser/icons.html.ts, got {n}"
-    p.write_text(new_txt)
+    write_if_changed(p, new_txt)
 
 
 def main():
@@ -520,6 +524,8 @@ def main():
 
     # Generate Chromium .icon vector icon files
     (brand_dir / "omnibox_chrome_product.icon").write_text(build_chromium_icon_file(24, multicolor=False))
+    (brand_dir / "omnibox_product_chrome_refresh_old.icon").write_text(build_chromium_icon_file(15, multicolor=False))
+    (brand_dir / "omnibox_product_old.icon").write_text(build_chromium_icon_file(32, multicolor=False))
     (brand_dir / "chrome_app_chrome_product.icon").write_text(build_chromium_icon_file(16, multicolor=False))
     (brand_dir / "components_product.icon").write_text(build_chromium_icon_file(24, multicolor=False))
     (brand_dir / "components_product_refresh.icon").write_text(build_chromium_icon_file(24, multicolor=True))
@@ -562,13 +568,15 @@ def main():
             (brand_dir / "icon_600.png", src / "chrome/app/theme/chromium/win/tiles/Logo.png"),
             (brand_dir / "icon_176.png", src / "chrome/app/theme/chromium/win/tiles/SmallLogo.png"),
 
-            # Scaled theme PNGs (@1x / @2x) + wordmark_22
+            # Scaled theme PNGs (@1x / @2x) + wordmark_22 + NTP favicon
             (brand_dir / "icon_16.png",          src / "chrome/app/theme/default_100_percent/chromium/product_logo_16.png"),
             (brand_dir / "icon_32.png",          src / "chrome/app/theme/default_100_percent/chromium/product_logo_32.png"),
+            (brand_dir / "icon_16.png",          src / "chrome/app/theme/default_100_percent/common/favicon_ntp.png"),
             (brand_dir / "name_22_1x.png",       src / "chrome/app/theme/default_100_percent/chromium/product_logo_name_22.png"),
             (brand_dir / "name_22_white_1x.png", src / "chrome/app/theme/default_100_percent/chromium/product_logo_name_22_white.png"),
             (brand_dir / "icon_32.png",          src / "chrome/app/theme/default_200_percent/chromium/product_logo_16.png"),
             (brand_dir / "icon_64.png",          src / "chrome/app/theme/default_200_percent/chromium/product_logo_32.png"),
+            (brand_dir / "icon_32.png",          src / "chrome/app/theme/default_200_percent/common/favicon_ntp.png"),
             (brand_dir / "name_22_2x.png",       src / "chrome/app/theme/default_200_percent/chromium/product_logo_name_22.png"),
             (brand_dir / "name_22_white_2x.png", src / "chrome/app/theme/default_200_percent/chromium/product_logo_name_22_white.png"),
 
@@ -587,10 +595,12 @@ def main():
              src / "ui/webui/resources/images/chrome_logo_dark.svg"),
 
             # Vector icons (.icon)
-            (brand_dir / "omnibox_chrome_product.icon",    src / "components/omnibox/browser/vector_icons/chrome_product.icon"),
-            (brand_dir / "chrome_app_chrome_product.icon", src / "chrome/app/vector_icons/chrome_product.icon"),
-            (brand_dir / "components_product.icon",        src / "components/vector_icons/chromium/product.icon"),
-            (brand_dir / "components_product_refresh.icon", src / "components/vector_icons/chromium/product_refresh.icon"),
+            (brand_dir / "omnibox_chrome_product.icon",             src / "components/omnibox/browser/vector_icons/chrome_product.icon"),
+            (brand_dir / "omnibox_product_chrome_refresh_old.icon", src / "components/omnibox/browser/vector_icons/product_chrome_refresh_old.icon"),
+            (brand_dir / "omnibox_product_old.icon",                src / "components/omnibox/browser/vector_icons/product_old.icon"),
+            (brand_dir / "chrome_app_chrome_product.icon",          src / "chrome/app/vector_icons/chrome_product.icon"),
+            (brand_dir / "components_product.icon",                 src / "components/vector_icons/chromium/product.icon"),
+            (brand_dir / "components_product_refresh.icon",         src / "components/vector_icons/chromium/product_refresh.icon"),
         ]
         copied = 0
         for src_p, dst_p in copies:

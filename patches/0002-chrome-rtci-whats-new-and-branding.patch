@@ -227,7 +227,7 @@ index 76f7dcd697..fcb6e97d4b 100644
      if (!browser_->IsActive()) {
        return;
 diff --git a/chrome/browser/ui/webui/whats_new/whats_new_ui.cc b/chrome/browser/ui/webui/whats_new/whats_new_ui.cc
-index 64a3b442ad..6f19c234e4 100644
+index 64a3b442ad..07bdeae900 100644
 --- a/chrome/browser/ui/webui/whats_new/whats_new_ui.cc
 +++ b/chrome/browser/ui/webui/whats_new/whats_new_ui.cc
 @@ -42,6 +42,10 @@
@@ -241,7 +241,7 @@ index 64a3b442ad..6f19c234e4 100644
  #include "ui/base/page_transition_types.h"
  #include "ui/base/resource/resource_bundle.h"
  #include "ui/base/webui/web_ui_util.h"
-@@ -59,6 +63,376 @@ void CreateAndAddWhatsNewUIHtmlSource(Profile* profile, bool enable_staging) {
+@@ -59,6 +63,384 @@ void CreateAndAddWhatsNewUIHtmlSource(Profile* profile, bool enable_staging) {
    content::WebUIDataSource* source = content::WebUIDataSource::CreateAndAdd(
        profile, chrome::kChromeUIWhatsNewHost);
  
@@ -262,19 +262,27 @@ index 64a3b442ad..6f19c234e4 100644
 +
 +  source->SetRequestFilter(
 +      base::BindRepeating([](const std::string& path) -> bool {
-+        return path.empty() || path == "index.html" ||
-+               path == "rtci_whats_new.js" || path == "rtci_icon.png";
++        std::string_view clean(path);
++        if (const size_t q = clean.find('?'); q != std::string_view::npos) {
++          clean = clean.substr(0, q);
++        }
++        return clean.empty() || clean == "index.html" ||
++               clean == "rtci_whats_new.js" || clean == "rtci_icon.png";
 +      }),
 +      base::BindRepeating(
 +          [](const std::string& path,
 +             content::WebUIDataSource::GotDataCallback callback) {
-+            if (path == "rtci_icon.png") {
++            std::string_view clean(path);
++            if (const size_t q = clean.find('?'); q != std::string_view::npos) {
++              clean = clean.substr(0, q);
++            }
++            if (clean == "rtci_icon.png") {
 +              std::move(callback).Run(
 +                  base::MakeRefCounted<base::RefCountedBytes>(
 +                      base::span<const uint8_t>(kRtciWhatsNewIconPng)));
 +              return;
 +            }
-+            if (path == "rtci_whats_new.js") {
++            if (clean == "rtci_whats_new.js") {
 +              static constexpr char kJs[] = R"JS(
 +(() => {
 +  const btn = document.getElementById('verify-btn');
@@ -618,7 +626,7 @@ index 64a3b442ad..6f19c234e4 100644
    webui::SetupWebUIDataSource(source, kWhatsNewResources,
                                IDR_WHATS_NEW_WHATS_NEW_HTML);
  
-@@ -75,6 +449,7 @@ void CreateAndAddWhatsNewUIHtmlSource(Profile* profile, bool enable_staging) {
+@@ -75,6 +457,7 @@ void CreateAndAddWhatsNewUIHtmlSource(Profile* profile, bool enable_staging) {
            ? "frame-src chrome://webui-test https://www.google.com/ "
              "https://chrome-staging.corp.google.com/;"
            : "frame-src chrome://webui-test https://www.google.com/;");
@@ -756,6 +764,184 @@ index bf0481342d..d9ad4e3a76 100644
 +ARC_TO, 4.45f, 4.45f, 0, 1, 0, 10.93f, 12.40f,
 +ARC_TO, 1.15f, 1.15f, 0, 0, 1, 8.94f, 11.26f,
  CLOSE
+diff --git a/components/omnibox/browser/vector_icons/product_chrome_refresh_old.icon b/components/omnibox/browser/vector_icons/product_chrome_refresh_old.icon
+index 5c35bda0d7..6a4b67111a 100644
+--- a/components/omnibox/browser/vector_icons/product_chrome_refresh_old.icon
++++ b/components/omnibox/browser/vector_icons/product_chrome_refresh_old.icon
+@@ -1,51 +1,18 @@
+-// Copyright 2023 The Chromium Authors
++// Copyright 2026 The Chromium RTCI Authors
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
+ CANVAS_DIMENSIONS, 15,
+-MOVE_TO, 4.92, 7.5,
+-R_CUBIC_TO, 0, 0.71, 0.25, 1.31, 0.76, 1.82,
+-R_CUBIC_TO, 0.51, 0.51, 1.12, 0.76, 1.82, 0.76,
+-R_CUBIC_TO, 0.7, 0, 1.31, -0.25, 1.82, -0.76,
+-R_CUBIC_TO, 0.51, -0.51, 0.76, -1.12, 0.76, -1.82,
+-R_CUBIC_TO, 0, -0.7, -0.25, -1.31, -0.76, -1.82,
+-R_ARC_TO, 2.49, 2.49, 0, 0, 0, -1.82, -0.76,
+-R_CUBIC_TO, -0.7, 0, -1.31, 0.25, -1.82, 0.76,
+-R_ARC_TO, 2.49, 2.49, 0, 0, 0, -0.76, 1.82,
++FILL_RULE_NONZERO,
++MOVE_TO, 9.42f, 7.96f,
++ARC_TO, 4.22f, 4.22f, 0, 1, 1, 9.08f, 3.29f,
++ARC_TO, 0.72f, 0.72f, 0, 0, 1, 7.95f, 4.17f,
++ARC_TO, 2.78f, 2.78f, 0, 1, 0, 8.17f, 7.25f,
++ARC_TO, 0.72f, 0.72f, 0, 0, 1, 9.42f, 7.96f,
+ CLOSE,
+-MOVE_TO, 7.5, 11.48,
+-R_CUBIC_TO, 0.14, 0, 0.28, 0, 0.41, -0.02,
+-R_CUBIC_TO, 0.13, -0.01, 0.26, -0.04, 0.39, -0.07,
+-LINE_TO, 6.77, 14.06,
+-R_CUBIC_TO, -1.65, -0.19, -3.04, -0.89, -4.15, -2.12,
+-CUBIC_TO, 1.5, 10.71, 0.94, 9.24, 0.94, 7.55,
+-R_CUBIC_TO, 0, -0.46, 0.05, -0.9, 0.13, -1.33,
+-R_CUBIC_TO, 0.08, -0.44, 0.22, -0.85, 0.39, -1.25,
+-R_LINE_TO, 2.63, 4.55,
+-R_CUBIC_TO, 0.34, 0.59, 0.81, 1.07, 1.41, 1.43,
+-R_CUBIC_TO, 0.6, 0.36, 1.26, 0.54, 2.01, 0.54,
+-CLOSE,
+-R_MOVE_TO, 0, -7.87,
+-R_CUBIC_TO, -0.87, 0, -1.65, 0.25, -2.33, 0.77,
+-R_ARC_TO, 3.95, 3.95, 0, 0, 0, -1.42, 1.94,
+-LINE_TO, 2.21, 3.66,
+-R_ARC_TO, 6.79, 6.79, 0, 0, 1, 2.27, -1.94,
+-CUBIC_TO, 5.4, 1.22, 6.4, 0.98, 7.5, 0.98,
+-R_CUBIC_TO, 1.1, 0, 2.08, 0.24, 2.99, 0.72,
+-ARC_TO, 6.66, 6.66, 0, 0, 1, 12.76, 3.6,
+-H_LINE_TO, 7.51,
+-R_LINE_TO, -0.01, 0.01,
+-CLOSE,
+-R_MOVE_TO, 6.01, 1.31,
+-R_CUBIC_TO, 0.19, 0.4, 0.32, 0.83, 0.41, 1.27,
+-R_CUBIC_TO, 0.09, 0.44, 0.15, 0.89, 0.15, 1.36,
+-R_CUBIC_TO, 0, 1.7, -0.55, 3.16, -1.68, 4.38,
+-R_CUBIC_TO, -1.11, 1.23, -2.47, 1.93, -4.1, 2.13,
+-R_LINE_TO, 2.63, -4.55,
+-R_CUBIC_TO, 0.17, -0.28, 0.29, -0.59, 0.38, -0.92,
+-R_CUBIC_TO, 0.09, -0.34, 0.15, -0.69, 0.15, -1.05,
+-R_CUBIC_TO, 0, -0.52, -0.09, -0.99, -0.28, -1.42,
+-R_ARC_TO, 3.96, 3.96, 0, 0, 0, -0.74, -1.2,
+-R_H_LINE_TO, 3.08,
+-R_V_LINE_TO, 0.01,
++MOVE_TO, 5.58f, 7.04f,
++ARC_TO, 4.22f, 4.22f, 0, 1, 1, 5.92f, 11.71f,
++ARC_TO, 0.72f, 0.72f, 0, 0, 1, 7.05f, 10.83f,
++ARC_TO, 2.78f, 2.78f, 0, 1, 0, 6.83f, 7.75f,
++ARC_TO, 0.72f, 0.72f, 0, 0, 1, 5.58f, 7.04f,
+ CLOSE
+diff --git a/components/omnibox/browser/vector_icons/product_old.icon b/components/omnibox/browser/vector_icons/product_old.icon
+index 89336fe434..0321c3b81b 100644
+--- a/components/omnibox/browser/vector_icons/product_old.icon
++++ b/components/omnibox/browser/vector_icons/product_old.icon
+@@ -1,91 +1,18 @@
+-// Copyright 2017 The Chromium Authors
++// Copyright 2026 The Chromium RTCI Authors
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
+ CANVAS_DIMENSIONS, 32,
+-MOVE_TO, 8.82, 14.1,
+-CUBIC_TO, 9.25, 12.52, 10.18, 11.12, 11.48, 10.13,
+-CUBIC_TO, 12.77, 9.13, 14.36, 8.59, 16, 8.59,
+-H_LINE_TO, 27.85,
+-CUBIC_TO, 26.65, 6.68, 25.02, 5.09, 23.08, 3.95,
+-CUBIC_TO, 21.14, 2.81, 18.96, 2.16, 16.71, 2.04,
+-CUBIC_TO, 14.47, 1.93, 12.23, 2.36, 10.18, 3.3,
+-CUBIC_TO, 8.14, 4.23, 6.35, 5.65, 4.97, 7.43,
+-LINE_TO, 8.82, 14.1,
+-CLOSE,
+-NEW_PATH,
+-MOVE_TO, 17.92, 23.2,
+-CUBIC_TO, 16.34, 23.63, 14.66, 23.53, 13.15, 22.9,
+-CUBIC_TO, 11.64, 22.28, 10.38, 21.16, 9.56, 19.74,
+-LINE_TO, 9.56, 19.75,
+-LINE_TO, 3.63, 9.48,
+-CUBIC_TO, 2.58, 11.47, 2.02, 13.68, 2, 15.93,
+-CUBIC_TO, 1.98, 18.18, 2.51, 20.4, 3.54, 22.4,
+-CUBIC_TO, 4.56, 24.4, 6.05, 26.13, 7.89, 27.43,
+-CUBIC_TO, 9.72, 28.73, 11.84, 29.57, 14.07, 29.88,
+-LINE_TO, 17.92, 23.2,
+-CLOSE,
+-NEW_PATH,
+-MOVE_TO, 21.27, 10.78,
+-CUBIC_TO, 22.42, 11.93, 23.16, 13.44, 23.38, 15.06,
+-CUBIC_TO, 23.59, 16.68, 23.26, 18.33, 22.44, 19.74,
+-LINE_TO, 22.44, 19.75,
+-LINE_TO, 16.52, 30,
+-CUBIC_TO, 18.77, 29.92, 20.97, 29.3, 22.92, 28.19,
+-CUBIC_TO, 24.88, 27.08, 26.53, 25.52, 27.76, 23.63,
+-CUBIC_TO, 28.98, 21.74, 29.73, 19.59, 29.94, 17.35,
+-CUBIC_TO, 30.15, 15.11, 29.82, 12.86, 28.97, 10.78,
+-H_LINE_TO, 21.27,
+-CLOSE,
+-NEW_PATH,
+-MOVE_TO, 16, 21.28,
+-CUBIC_TO, 18.9, 21.28, 21.25, 18.93, 21.25, 16.03,
+-CUBIC_TO, 21.25, 13.13, 18.9, 10.78, 16, 10.78,
+-CUBIC_TO, 13.1, 10.78, 10.75, 13.13, 10.75, 16.03,
+-CUBIC_TO, 10.75, 18.93, 13.1, 21.28, 16, 21.28,
+-CLOSE,
+-NEW_PATH
+-
+-CANVAS_DIMENSIONS, 16,
+-MOVE_TO, 10.93, 5.38,
+-CUBIC_TO, 11.49, 5.99, 11.83, 6.77, 11.92, 7.59,
+-CUBIC_TO, 12, 8.42, 11.82, 9.25, 11.41, 9.97,
+-H_LINE_TO, 11.41,
+-LINE_TO, 8.52, 14.98,
+-CUBIC_TO, 9.62, 14.9, 10.68, 14.56, 11.62, 13.99,
+-CUBIC_TO, 12.57, 13.42, 13.36, 12.63, 13.94, 11.7,
+-CUBIC_TO, 14.53, 10.76, 14.88, 9.7, 14.97, 8.6,
+-CUBIC_TO, 15.07, 7.5, 14.9, 6.4, 14.49, 5.38,
+-H_LINE_TO, 10.93,
+-CLOSE,
+-NEW_PATH,
+-MOVE_TO, 4.26, 6.77,
+-CUBIC_TO, 4.52, 5.98, 5.02, 5.3, 5.69, 4.81,
+-CUBIC_TO, 6.36, 4.32, 7.17, 4.06, 8, 4.06,
+-H_LINE_TO, 13.79,
+-CUBIC_TO, 13.17, 3.15, 12.34, 2.4, 11.37, 1.87,
+-CUBIC_TO, 10.41, 1.34, 9.33, 1.04, 8.23, 1,
+-CUBIC_TO, 7.13, 0.97, 6.03, 1.19, 5.03, 1.66,
+-CUBIC_TO, 4.04, 2.13, 3.16, 2.82, 2.48, 3.69,
+-LINE_TO, 4.26, 6.77,
+-CLOSE,
+-NEW_PATH,
+-MOVE_TO, 8.81, 11.85,
+-CUBIC_TO, 7.99, 12.02, 7.15, 11.93, 6.39, 11.59,
+-CUBIC_TO, 5.64, 11.26, 5.01, 10.69, 4.59, 9.97,
+-V_LINE_TO, 9.97,
+-LINE_TO, 1.7, 4.96,
+-CUBIC_TO, 1.22, 5.95, 0.98, 7.04, 1, 8.14,
+-CUBIC_TO, 1.02, 9.25, 1.31, 10.33, 1.83, 11.3,
+-CUBIC_TO, 2.35, 12.27, 3.09, 13.11, 3.99, 13.74,
+-CUBIC_TO, 4.9, 14.37, 5.94, 14.78, 7.03, 14.93,
+-LINE_TO, 8.81, 11.85,
+-CLOSE,
+-NEW_PATH,
+-MOVE_TO, 8, 10.63,
+-CUBIC_TO, 9.45, 10.63, 10.63, 9.45, 10.63, 8,
+-CUBIC_TO, 10.63, 6.55, 9.45, 5.38, 8, 5.38,
+-CUBIC_TO, 6.55, 5.38, 5.38, 6.55, 5.38, 8,
+-CUBIC_TO, 5.38, 9.45, 6.55, 10.63, 8, 10.63,
+-CLOSE,
+-NEW_PATH
++FILL_RULE_NONZERO,
++MOVE_TO, 20.09f, 16.99f,
++ARC_TO, 9.00f, 9.00f, 0, 1, 1, 19.37f, 7.01f,
++ARC_TO, 1.53f, 1.53f, 0, 0, 1, 16.95f, 8.89f,
++ARC_TO, 5.93f, 5.93f, 0, 1, 0, 17.42f, 15.47f,
++ARC_TO, 1.53f, 1.53f, 0, 0, 1, 20.09f, 16.99f,
++CLOSE,
++MOVE_TO, 11.91f, 15.01f,
++ARC_TO, 9.00f, 9.00f, 0, 1, 1, 12.63f, 24.99f,
++ARC_TO, 1.53f, 1.53f, 0, 0, 1, 15.05f, 23.11f,
++ARC_TO, 5.93f, 5.93f, 0, 1, 0, 14.58f, 16.53f,
++ARC_TO, 1.53f, 1.53f, 0, 0, 1, 11.91f, 15.01f,
++CLOSE
 diff --git a/components/vector_icons/chromium/product.icon b/components/vector_icons/chromium/product.icon
 index 072c907d5b..d9ad4e3a76 100644
 --- a/components/vector_icons/chromium/product.icon

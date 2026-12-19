@@ -1,0 +1,18 @@
+// Copyright 2026 The Chromium RTCI Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+CANVAS_DIMENSIONS, 15,
+FILL_RULE_NONZERO,
+MOVE_TO, 9.42f, 7.96f,
+ARC_TO, 4.22f, 4.22f, 0, 1, 1, 9.08f, 3.29f,
+ARC_TO, 0.72f, 0.72f, 0, 0, 1, 7.95f, 4.17f,
+ARC_TO, 2.78f, 2.78f, 0, 1, 0, 8.17f, 7.25f,
+ARC_TO, 0.72f, 0.72f, 0, 0, 1, 9.42f, 7.96f,
+CLOSE,
+MOVE_TO, 5.58f, 7.04f,
+ARC_TO, 4.22f, 4.22f, 0, 1, 1, 5.92f, 11.71f,
+ARC_TO, 0.72f, 0.72f, 0, 0, 1, 7.05f, 10.83f,
+ARC_TO, 2.78f, 2.78f, 0, 1, 0, 6.83f, 7.75f,
+ARC_TO, 0.72f, 0.72f, 0, 0, 1, 5.58f, 7.04f,
+CLOSE

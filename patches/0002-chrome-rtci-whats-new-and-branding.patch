@@ -1,3 +1,16 @@
+diff --git a/chrome/app/app-Info.plist b/chrome/app/app-Info.plist
+index 6fada0a2b1..aeb099dc0f 100644
+--- a/chrome/app/app-Info.plist
++++ b/chrome/app/app-Info.plist
+@@ -714,6 +714,8 @@
+ 	</array>
+ 	<key>NSUserNotificationAlertStyle</key>
+ 	<string>banner</string>
++	<key>CrProductDirName</key>
++	<string>Chromium RTCI</string>
+ 	<key>GPUEjectPolicy</key>
+ 	<string>wait</string>
+ 	<key>NSAppTransportSecurity</key>
 diff --git a/chrome/app/theme/chromium/BRANDING b/chrome/app/theme/chromium/BRANDING
 index f8363d5b29..6b55b9b892 100644
 --- a/chrome/app/theme/chromium/BRANDING
@@ -666,6 +679,19 @@ index 65de66e91f..2c3f64163b 100644
  // Return the startup URL for the WebUI page.
  GURL GetWebUIStartupURL();
  
+diff --git a/chrome/common/chrome_paths_linux.cc b/chrome/common/chrome_paths_linux.cc
+index e8dd514534..10133daa7f 100644
+--- a/chrome/common/chrome_paths_linux.cc
++++ b/chrome/common/chrome_paths_linux.cc
+@@ -96,7 +96,7 @@ bool GetDefaultUserDataDirectory(base::FilePath* result) {
+ #elif BUILDFLAG(GOOGLE_CHROME_BRANDING)
+   std::string data_dir_basename = "google-chrome";
+ #else
+-  std::string data_dir_basename = "chromium";
++  std::string data_dir_basename = "chromium-rtci";
+ #endif
+   // LINT.ThenChange(//chrome/installer/linux/snap/build.py:ConfigDirName)
+   *result = config_dir.Append(data_dir_basename + GetChannelSuffixForDataDir());
 diff --git a/components/omnibox/browser/vector_icons/chrome_product.icon b/components/omnibox/browser/vector_icons/chrome_product.icon
 index bf0481342d..d9ad4e3a76 100644
 --- a/components/omnibox/browser/vector_icons/chrome_product.icon

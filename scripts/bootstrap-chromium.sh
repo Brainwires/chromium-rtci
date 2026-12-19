@@ -245,21 +245,48 @@ done
 shopt -u nullglob
 
 if [[ "${APPLY_BRANDING}" -eq 1 && -d "${REPO_ROOT}/assets" ]]; then
-  echo "==> [5/7] Installing Chromium RTCI icon assets into chrome/app/theme/"
+  echo "==> [5/7] Installing Chromium RTCI icon assets (app, WebUI, SVGs, wordmarks, favicons)"
   THEME_DIR="${SRC_DIR}/chrome/app/theme"
+  BRAND_DIR="${REPO_ROOT}/assets/brand"
   if [[ "${IS_MAC}" -eq 1 ]]; then
     cp "${REPO_ROOT}/assets/app.icns" "${THEME_DIR}/chromium/mac/app.icns"
     cp "${REPO_ROOT}/assets/Assets.car" "${THEME_DIR}/chromium/mac/Assets.car"
-    if command -v sips >/dev/null 2>&1 && [[ -f "${REPO_ROOT}/assets/ChromiumRTCI-1024.png" ]]; then
-      SRC_ICON="${REPO_ROOT}/assets/ChromiumRTCI-1024.png"
-      for sz in 16 24 48 64 128 256; do
-        sips -Z "${sz}" "${SRC_ICON}" --out "${THEME_DIR}/chromium/product_logo_${sz}.png" >/dev/null
-      done
-      sips -Z 16 "${SRC_ICON}" --out "${THEME_DIR}/default_100_percent/chromium/product_logo_16.png" >/dev/null
-      sips -Z 32 "${SRC_ICON}" --out "${THEME_DIR}/default_100_percent/chromium/product_logo_32.png" >/dev/null
-      sips -Z 32 "${SRC_ICON}" --out "${THEME_DIR}/default_200_percent/chromium/product_logo_16.png" >/dev/null
-      sips -Z 64 "${SRC_ICON}" --out "${THEME_DIR}/default_200_percent/chromium/product_logo_32.png" >/dev/null
-    fi
+  fi
+  if [[ -d "${BRAND_DIR}" ]]; then
+    for sz in 16 24 48 64 128 256; do
+      cp "${BRAND_DIR}/icon_${sz}.png" "${THEME_DIR}/chromium/product_logo_${sz}.png"
+    done
+    cp "${BRAND_DIR}/product_logo_22_mono.png" "${THEME_DIR}/chromium/product_logo_22_mono.png"
+    cp "${BRAND_DIR}/product_logo.svg" "${THEME_DIR}/chromium/product_logo.svg"
+    cp "${BRAND_DIR}/product_logo_animation.svg" "${THEME_DIR}/chromium/product_logo_animation.svg"
+
+    for sz in 24 48 64 128 256; do
+      cp "${BRAND_DIR}/icon_${sz}.png" "${THEME_DIR}/chromium/linux/product_logo_${sz}.png"
+    done
+    cp "${BRAND_DIR}/icon_16.png" "${THEME_DIR}/default_100_percent/chromium/linux/product_logo_16.png"
+    cp "${BRAND_DIR}/icon_32.png" "${THEME_DIR}/default_100_percent/chromium/linux/product_logo_32.png"
+    cp "${BRAND_DIR}/icon_600.png" "${THEME_DIR}/chromium/win/tiles/Logo.png"
+    cp "${BRAND_DIR}/icon_176.png" "${THEME_DIR}/chromium/win/tiles/SmallLogo.png"
+
+    cp "${BRAND_DIR}/icon_16.png"          "${THEME_DIR}/default_100_percent/chromium/product_logo_16.png"
+    cp "${BRAND_DIR}/icon_32.png"          "${THEME_DIR}/default_100_percent/chromium/product_logo_32.png"
+    cp "${BRAND_DIR}/name_22_1x.png"       "${THEME_DIR}/default_100_percent/chromium/product_logo_name_22.png"
+    cp "${BRAND_DIR}/name_22_white_1x.png" "${THEME_DIR}/default_100_percent/chromium/product_logo_name_22_white.png"
+    cp "${BRAND_DIR}/icon_32.png"          "${THEME_DIR}/default_200_percent/chromium/product_logo_16.png"
+    cp "${BRAND_DIR}/icon_64.png"          "${THEME_DIR}/default_200_percent/chromium/product_logo_32.png"
+    cp "${BRAND_DIR}/name_22_2x.png"       "${THEME_DIR}/default_200_percent/chromium/product_logo_name_22.png"
+    cp "${BRAND_DIR}/name_22_white_2x.png" "${THEME_DIR}/default_200_percent/chromium/product_logo_name_22_white.png"
+
+    COMP_RES="${SRC_DIR}/components/resources"
+    cp "${BRAND_DIR}/icon_16.png"               "${COMP_RES}/default_100_percent/chromium/favicon_product.png"
+    cp "${BRAND_DIR}/version_logo_1x.png"       "${COMP_RES}/default_100_percent/chromium/product_logo.png"
+    cp "${BRAND_DIR}/version_logo_white_1x.png" "${COMP_RES}/default_100_percent/chromium/product_logo_white.png"
+    cp "${BRAND_DIR}/icon_32.png"               "${COMP_RES}/default_200_percent/chromium/favicon_product.png"
+    cp "${BRAND_DIR}/version_logo_2x.png"       "${COMP_RES}/default_200_percent/chromium/product_logo.png"
+    cp "${BRAND_DIR}/version_logo_white_2x.png" "${COMP_RES}/default_200_percent/chromium/product_logo_white.png"
+
+    cp "${BRAND_DIR}/refresh_showcase_illustration_chromium.png" \
+       "${SRC_DIR}/chrome/browser/resources/intro/images/refresh_showcase_illustration_chromium.png"
   fi
 else
   echo "==> [5/7] Skipping Chromium RTCI branding icons (--no-branding)"

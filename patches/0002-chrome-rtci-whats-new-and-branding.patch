@@ -22,6 +22,127 @@ index f8363d5b29..6b55b9b892 100644
 +MAC_BUNDLE_ID=dev.rtci.ChromiumRTCI
 +MAC_CREATOR_CODE=RTCI
  MAC_TEAM_ID=
+diff --git a/chrome/app/vector_icons/chrome_product.icon b/chrome/app/vector_icons/chrome_product.icon
+index 31cb949b87..ff33bb56c3 100644
+--- a/chrome/app/vector_icons/chrome_product.icon
++++ b/chrome/app/vector_icons/chrome_product.icon
+@@ -1,47 +1,18 @@
+-// Copyright 2026 The Chromium Authors
++// Copyright 2026 The Chromium RTCI Authors
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
+ CANVAS_DIMENSIONS, 16,
+ FILL_RULE_NONZERO,
+-MOVE_TO, 6.23f, 9.79f,
+-R_ARC_TO, 2.41f, 2.41f, 0, 0, 0, 1.77f, 0.73f,
+-R_CUBIC_TO, 0.7f, 0, 1.29f, -0.24f, 1.77f, -0.73f,
+-R_ARC_TO, 2.41f, 2.41f, 0, 0, 0, 0.73f, -1.77f,
+-R_CUBIC_TO, 0, -0.69f, -0.24f, -1.28f, -0.73f, -1.77f,
+-ARC_TO, 2.41f, 2.41f, 0, 0, 0, 8, 5.52f,
+-R_CUBIC_TO, -0.69f, 0, -1.28f, 0.24f, -1.77f, 0.73f,
+-R_ARC_TO, 2.41f, 2.41f, 0, 0, 0, -0.73f, 1.77f,
+-R_CUBIC_TO, 0, 0.7f, 0.24f, 1.29f, 0.73f, 1.77f,
++MOVE_TO, 10.04f, 8.49f,
++ARC_TO, 4.50f, 4.50f, 0, 1, 1, 9.69f, 3.50f,
++ARC_TO, 0.77f, 0.77f, 0, 0, 1, 8.48f, 4.45f,
++ARC_TO, 2.97f, 2.97f, 0, 1, 0, 8.71f, 7.74f,
++ARC_TO, 0.77f, 0.77f, 0, 0, 1, 10.04f, 8.49f,
+ CLOSE,
+-MOVE_TO, 8, 11.77f,
+-R_CUBIC_TO, 0.13f, 0, 0.25f, 0, 0.39f, -0.01f,
+-R_CUBIC_TO, 0.14f, -0.01f, 0.26f, -0.03f, 0.39f, -0.06f,
+-LINE_TO, 7.09f, 14.59f,
+-R_CUBIC_TO, -1.66f, -0.18f, -3.03f, -0.9f, -4.11f, -2.16f,
+-R_CUBIC_TO, -1.08f, -1.26f, -1.62f, -2.73f, -1.62f, -4.42f,
+-R_ARC_TO, 6.54f, 6.54f, 0, 0, 1, 0.66f, -2.86f,
+-R_LINE_TO, 2.77f, 4.73f,
+-R_CUBIC_TO, 0.33f, 0.59f, 0.77f, 1.05f, 1.35f, 1.38f,
+-R_CUBIC_TO, 0.58f, 0.33f, 1.2f, 0.5f, 1.87f, 0.5f,
+-CLOSE,
+-MOVE_TO, 8, 4.27f,
+-R_ARC_TO, 3.56f, 3.56f, 0, 0, 0, -2.2f, 0.73f,
+-R_ARC_TO, 3.81f, 3.81f, 0, 0, 0, -1.34f, 1.88f,
+-R_LINE_TO, -1.69f, -2.93f,
+-R_ARC_TO, 6.2f, 6.2f, 0, 0, 1, 2.29f, -1.9f,
+-ARC_TO, 6.65f, 6.65f, 0, 0, 1, 8, 1.38f,
+-R_CUBIC_TO, 1.09f, 0, 2.13f, 0.26f, 3.09f, 0.77f,
+-R_ARC_TO, 6.72f, 6.72f, 0, 0, 1, 2.38f, 2.12f,
+-CLOSE,
+-R_MOVE_TO, 6.16f, 1.25f,
+-R_CUBIC_TO, 0.17f, 0.41f, 0.3f, 0.82f, 0.37f, 1.23f,
+-R_ARC_TO, 6.8f, 6.8f, 0, 0, 1, 0.12f, 1.26f,
+-R_CUBIC_TO, 0, 1.79f, -0.58f, 3.29f, -1.73f, 4.5f,
+-R_CUBIC_TO, -1.15f, 1.22f, -2.62f, 1.93f, -4.41f, 2.12f,
+-R_LINE_TO, 2.71f, -4.75f,
+-R_CUBIC_TO, 0.16f, -0.29f, 0.29f, -0.59f, 0.38f, -0.9f,
+-R_ARC_TO, 3.32f, 3.32f, 0, 0, 0, 0.14f, -0.97f,
+-R_CUBIC_TO, 0, -0.46f, -0.09f, -0.91f, -0.26f, -1.34f,
+-R_ARC_TO, 4.21f, 4.21f, 0, 0, 0, -0.71f, -1.16f,
++MOVE_TO, 5.96f, 7.51f,
++ARC_TO, 4.50f, 4.50f, 0, 1, 1, 6.31f, 12.50f,
++ARC_TO, 0.77f, 0.77f, 0, 0, 1, 7.52f, 11.55f,
++ARC_TO, 2.97f, 2.97f, 0, 1, 0, 7.29f, 8.26f,
++ARC_TO, 0.77f, 0.77f, 0, 0, 1, 5.96f, 7.51f,
+ CLOSE
+diff --git a/chrome/browser/resources/settings/icons.html.ts b/chrome/browser/resources/settings/icons.html.ts
+index f4e0dddacd..c78628deed 100644
+--- a/chrome/browser/resources/settings/icons.html.ts
++++ b/chrome/browser/resources/settings/icons.html.ts
+@@ -33,7 +33,7 @@ NOTE: Chrome OS icons go in ./chromeos/os_icons.html.
+       <g id="button-auto"><path d="M10 10Zm-6.5 4c-.414 0-.766-.148-1.059-.441A1.443 1.443 0 0 1 2 12.5v-5c0-.414.148-.766.441-1.059A1.443 1.443 0 0 1 3.5 6h6.25c.21 0 .39.07.535.215.145.14.215.32.215.531 0 .211-.07.39-.215.535a.73.73 0 0 1-.535.219H3.5v5h13v-2.25c0-.21.07-.39.215-.535a.713.713 0 0 1 .531-.215c.211 0 .39.07.535.215a.73.73 0 0 1 .219.535v2.25c0 .414-.148.766-.441 1.059A1.443 1.443 0 0 1 16.5 14Zm12-6c-.082 0-.14-.043-.168-.125a4.242 4.242 0 0 0-1.156-2.05 4.325 4.325 0 0 0-2.059-1.165C12.04 4.637 12 4.582 12 4.5c0-.098.043-.152.125-.168a4.242 4.242 0 0 0 2.05-1.156 4.325 4.325 0 0 0 1.165-2.059c.023-.078.078-.117.16-.117.098 0 .152.043.168.125a4.414 4.414 0 0 0 1.168 2.043c.574.574 1.254.96 2.047 1.168.078.012.117.066.117.164 0 .082-.043.14-.125.168a4.242 4.242 0 0 0-2.05 1.156 4.286 4.286 0 0 0-1.16 2.059c-.013.078-.067.117-.165.117Zm0 0"></path></g>
+       <g id="chat-spark"><path d="M5.75 12h5.5c.21 0 .39-.07.54-.21a.71.71 0 0 0 .22-.53c0-.21-.07-.39-.21-.53a.73.73 0 0 0-.53-.22h-5.5c-.21 0-.39.07-.53.22a.71.71 0 0 0-.21.53c0 .21.07.39.22.54A.73.73 0 0 0 5.75 12Zm0-2.75h6.5c.21 0 .39-.07.54-.21A.71.71 0 0 0 13 8.5c0-.21-.07-.39-.21-.53a.73.73 0 0 0-.53-.22h-6.5c-.21 0-.39.07-.53.22A.71.71 0 0 0 5 8.5c0 .21.07.39.22.54a.73.73 0 0 0 .54.22Zm0-2.75h4c.21 0 .39-.07.54-.21a.71.71 0 0 0 .22-.53c0-.21-.07-.39-.21-.53A.73.73 0 0 0 9.75 5h-4c-.21 0-.39.07-.53.22A.71.71 0 0 0 5 5.75c0 .21.07.39.22.54a.73.73 0 0 0 .54.22ZM2.47 16.87a.66.66 0 0 1-.34-.25.72.72 0 0 1-.12-.42V3.5c0-.4.15-.75.44-1.05C2.73 2.15 3.09 2 3.5 2h6.25c.21 0 .39.07.54.22.14.14.22.32.22.53 0 .21-.07.39-.21.54a.73.73 0 0 1-.53.22H3.5v10.88l.88-.87H16.5v-3.25c0-.21.07-.39.22-.53a.71.71 0 0 1 .53-.21c.21 0 .39.07.54.22a.73.73 0 0 1 .22.54v3.25c0 .41-.15.77-.45 1.06A1.45 1.45 0 0 1 16.5 15H5l-1.73 1.73a.66.66 0 0 1-.38.2.77.77 0 0 1-.42-.06ZM15.5 8c-.08 0-.14-.04-.17-.12a4.24 4.24 0 0 0-1.16-2.05 4.33 4.33 0 0 0-2.06-1.16C12.04 4.64 12 4.58 12 4.5c0-.1.04-.15.13-.17a4.24 4.24 0 0 0 2.05-1.16 4.33 4.33 0 0 0 1.17-2.06c.02-.08.08-.12.16-.12.1 0 .15.04.17.13a4.41 4.41 0 0 0 1.17 2.04c.57.57 1.25.96 2.05 1.17.08.01.12.07.12.16 0 .08-.04.14-.12.17a4.24 4.24 0 0 0-2.05 1.16 4.29 4.29 0 0 0-1.16 2.06c-.01.08-.07.12-.16.12Z"></path></g>
+       <g id="checklist"><path d="m4.813 13.375 3.019-3.02a.729.729 0 0 1 1.063 0 .752.752 0 0 1 0 1.082l-3.54 3.543a.7.7 0 0 1-.52.227.72.72 0 0 1-.522-.227L2.52 13.187a.718.718 0 0 1-.227-.519.72.72 0 0 1 .227-.523.73.73 0 0 1 .53-.227c.204 0 .384.078.54.234Zm.019-6.5 3-3a.76.76 0 0 1 .531-.238.688.688 0 0 1 .532.218.752.752 0 0 1 0 1.082L5.355 8.48a.7.7 0 0 1-.52.227.72.72 0 0 1-.522-.227L2.52 6.687a.702.702 0 0 1-.22-.53.773.773 0 0 1 .243-.532.729.729 0 0 1 1.062 0ZM11.75 14c-.21 0-.39-.07-.535-.215a.713.713 0 0 1-.215-.531c0-.211.07-.39.215-.535a.73.73 0 0 1 .535-.219h5.5c.21 0 .39.07.535.215.145.14.215.32.215.531 0 .211-.07.39-.215.535a.73.73 0 0 1-.535.219Zm0-6.5c-.21 0-.39-.07-.535-.215A.713.713 0 0 1 11 6.754c0-.211.07-.39.215-.535A.73.73 0 0 1 11.75 6h5.5c.21 0 .39.07.535.215.145.14.215.32.215.531 0 .211-.07.39-.215.535a.73.73 0 0 1-.535.219Zm0 0"></path></g>
+-      <g id="chrome-product"><path d="M7.875 12.145c.582.585 1.293.875 2.125.875.832 0 1.543-.29 2.125-.875.582-.582.875-1.29.875-2.125 0-.832-.293-1.54-.875-2.125A2.898 2.898 0 0 0 10 7.02c-.832 0-1.543.293-2.125.875A2.904 2.904 0 0 0 7 10.02c0 .835.293 1.543.875 2.125ZM10 14.52c.152 0 .309-.004.469-.008.16-.008.316-.032.469-.075l-2.043 3.5c-2-.222-3.649-1.09-4.946-2.605C2.65 13.82 2 12.047 2 10.02c0-.598.066-1.184.2-1.758a7.92 7.92 0 0 1 .593-1.7l3.332 5.708c.39.71.93 1.261 1.625 1.656a4.446 4.446 0 0 0 2.25.594Zm0-9c-.984 0-1.863.293-2.637.875a4.597 4.597 0 0 0-1.613 2.25l-2.043-3.54a7.443 7.443 0 0 1 2.762-2.28A7.998 7.998 0 0 1 10 2.02c1.32 0 2.563.312 3.73.937a8.133 8.133 0 0 1 2.875 2.563Zm7.418 1.5c.207.488.355.98.445 1.48.09.5.137 1.008.137 1.52 0 2.152-.695 3.964-2.082 5.43-1.39 1.464-3.16 2.316-5.313 2.55l3.27-5.73c.195-.348.348-.707.457-1.082a4.238 4.238 0 0 0-.145-2.77 4.897 4.897 0 0 0-.855-1.398Zm0 0"></path></g>
++      <g id="chrome-product"><path d="M12.55 10.62A5.62 5.62 0 1 1 12.11 4.38A0.96 0.96 0 0 1 10.59 5.56A3.71 3.71 0 1 0 10.89 9.67A0.96 0.96 0 0 1 12.55 10.62ZM7.45 9.38A5.62 5.62 0 1 1 7.89 15.62A0.96 0.96 0 0 1 9.41 14.44A3.71 3.71 0 1 0 9.11 10.33A0.96 0.96 0 0 1 7.45 9.38Z"></path></g>
+       <g id="credit-card"><path d="M18 5.5v9c0 .402-.148.754-.441 1.05-.293.302-.645.45-1.059.45h-13c-.402 0-.754-.148-1.05-.45-.302-.296-.45-.648-.45-1.05v-9c0-.402.148-.754.45-1.05.296-.302.648-.45 1.05-.45h13c.414 0 .766.148 1.059.45.293.296.441.648.441 1.05ZM3.5 7h13V5.5h-13Zm0 3v4.5h13V10Zm0 4.5v-9Zm0 0"></path></g>
+       <g id="dashboard"><path d="M11 6.25V3.73c0-.207.07-.382.21-.52a.698.698 0 0 1 .52-.21h4.532a.718.718 0 0 1 .738.73v2.52c0 .21-.07.39-.21.535a.687.687 0 0 1-.52.215h-4.532a.707.707 0 0 1-.531-.215A.753.753 0 0 1 11 6.25Zm-8 4.02V3.73c0-.207.07-.382.215-.52A.742.742 0 0 1 3.754 3H8.27c.195 0 .367.07.511.21A.69.69 0 0 1 9 3.73v6.54a.704.704 0 0 1-.219.511.704.704 0 0 1-.511.219H3.754a.733.733 0 0 1-.54-.219A.7.7 0 0 1 3 10.27Zm8 5.98v-6.5c0-.21.07-.39.21-.535A.687.687 0 0 1 11.73 9h4.532c.215 0 .39.07.531.215A.753.753 0 0 1 17 9.75v6.5c0 .21-.07.39-.21.535a.687.687 0 0 1-.52.215h-4.532a.707.707 0 0 1-.531-.215.753.753 0 0 1-.207-.535Zm-8 0v-2.543c0-.207.07-.379.215-.52a.756.756 0 0 1 .539-.207H8.27c.195 0 .367.07.511.207.145.141.219.313.219.52v2.543a.73.73 0 0 1-.219.535.7.7 0 0 1-.511.215H3.754a.73.73 0 0 1-.54-.215A.727.727 0 0 1 3 16.25ZM4.5 9.5h3v-5h-3Zm8 6h3v-5h-3Zm0-9.98h3V4.5h-3Zm-8 9.98h3v-1.02h-3Zm3-6Zm5-3.98Zm0 4.98Zm-5 3.98Zm0 0"></path></g>
+       <g id="bar-chart"><path d="M13.754 16c-.211 0-.39-.07-.535-.215A.73.73 0 0 1 13 15.25v-4.5c0-.21.07-.39.215-.535A.721.721 0 0 1 13.75 10h1.496c.211 0 .39.07.535.215a.73.73 0 0 1 .219.535v4.5c0 .21-.07.39-.215.535a.721.721 0 0 1-.535.215Zm-4.5 0c-.211 0-.39-.07-.535-.215a.73.73 0 0 1-.219-.535V4.758a.73.73 0 0 1 .215-.54A.725.725 0 0 1 9.25 4h1.496c.211 0 .39.07.535.215a.73.73 0 0 1 .219.535v10.492a.73.73 0 0 1-.215.54.725.725 0 0 1-.535.218Zm-4.5 0c-.211 0-.39-.07-.535-.215A.73.73 0 0 1 4 15.25V8.746c0-.207.07-.383.215-.527A.725.725 0 0 1 4.75 8h1.496c.211 0 .39.07.535.215A.73.73 0 0 1 7 8.75v6.504c0 .207-.07.383-.215.527A.725.725 0 0 1 6.25 16Zm0 0"></path></g>
+@@ -241,7 +241,7 @@ NOTE: Chrome OS icons go in ./chromeos/os_icons.html.
+       <g id="button-auto" viewBox="0 -960 960 960"><path d="M480-480ZM160-280q-33 0-56.5-23.5T80-360v-240q0-33 23.5-56.5T160-680h320v80H160v240h640v-120h80v120q0 33-23.5 56.5T800-280H160Zm580-280q-6 0-8-6-16-61-60.5-105.5T566-732q-6-2-6-8 0-7 6-8 61-16 105.5-60.5T732-914q2-6 8-6 7 0 8 6 17 61 61 105.5T914-748q6 1 6 8 0 6-6 8-61 16-105.5 60.5T748-566q-1 6-8 6Z"></path></g>
+       <g id="chat-spark" viewBox="0 -960 960 960"><path d="M700-480q0-92-64-156t-156-64q92 0 156-64t64-156q0 92 64 156t156 64q-92 0-156 64t-64 156ZM80-80v-720q0-33 23.5-56.5T160-880h400v80H160v525l46-45h594v-241h80v241q0 33-23.5 56.5T800-240H240L80-80Zm160-320v-80h400v80H240Zm0-120v-80h360v80H240Zm0-120v-80h200v80H240Z"></path></g>
+       <g id="checklist"><path d="M4.833 15.5 2 12.667l1.062-1.063 1.75 1.771 3.542-3.542 1.084 1.063Zm0-6.5L2 6.167l1.062-1.063 1.771 1.771 3.521-3.542 1.084 1.063ZM11 14v-1.5h7V14Zm0-6.5V6h7v1.5Z"></path></g>
+-      <g id="chrome-product"><path d="M6.875 10.0208C6.875 10.8958 7.17361 11.6389 7.77083 12.25C8.38194 12.8472 9.125 13.1458 10 13.1458C10.875 13.1458 11.6111 12.8472 12.2083 12.25C12.8194 11.6389 13.125 10.8958 13.125 10.0208C13.125 9.14583 12.8194 8.40972 12.2083 7.8125C11.6111 7.20139 10.875 6.89583 10 6.89583C9.125 6.89583 8.38194 7.20139 7.77083 7.8125C7.17361 8.40972 6.875 9.14583 6.875 10.0208ZM10 14.7083C10.1528 14.7083 10.3125 14.7083 10.4792 14.7083C10.6458 14.6944 10.8125 14.6667 10.9792 14.625L8.85417 18.25C6.78472 18.0139 5.06944 17.1111 3.70833 15.5417C2.36111 13.9722 1.6875 12.1319 1.6875 10.0208C1.6875 9.40972 1.75694 8.80556 1.89583 8.20833C2.03472 7.61111 2.24306 7.02083 2.52083 6.4375L5.97917 12.3542C6.38194 13.0903 6.94444 13.6667 7.66667 14.0833C8.38889 14.5 9.16667 14.7083 10 14.7083ZM10 5.33333C8.97222 5.33333 8.05556 5.63889 7.25 6.25C6.44444 6.84722 5.88889 7.625 5.58333 8.58333L3.45833 4.91667C4.22222 3.90278 5.17361 3.11805 6.3125 2.5625C7.46528 1.99305 8.69444 1.70833 10 1.70833C11.375 1.70833 12.6667 2.03472 13.875 2.6875C15.0833 3.32639 16.0694 4.20833 16.8333 5.33333H10ZM17.6875 6.89583C17.9097 7.40972 18.0694 7.93056 18.1667 8.45833C18.2639 8.97222 18.3125 9.49306 18.3125 10.0208C18.3125 12.2569 17.5903 14.1389 16.1458 15.6667C14.7014 17.1806 12.8681 18.0556 10.6458 18.2917L14.0208 12.3542C14.2292 11.9931 14.3889 11.6181 14.5 11.2292C14.625 10.8403 14.6875 10.4375 14.6875 10.0208C14.6875 9.4375 14.5764 8.88194 14.3542 8.35417C14.1458 7.8125 13.8542 7.32639 13.4792 6.89583H17.6875Z"></path></g>
++      <g id="chrome-product"><path d="M12.55 10.62A5.62 5.62 0 1 1 12.11 4.38A0.96 0.96 0 0 1 10.59 5.56A3.71 3.71 0 1 0 10.89 9.67A0.96 0.96 0 0 1 12.55 10.62ZM7.45 9.38A5.62 5.62 0 1 1 7.89 15.62A0.96 0.96 0 0 1 9.41 14.44A3.71 3.71 0 1 0 9.11 10.33A0.96 0.96 0 0 1 7.45 9.38Z"></path></g>
+       <g id="credit-card"><path d="M16.4,4 L3.6,4 C2.716,4 2.008,4.7271875 2.008,5.625 L2,15.375 C2,16.2728125 2.716,17 3.6,17 L16.4,17 C17.284,17 18,16.2728125 18,15.375 L18,5.625 C18,4.7271875 17.284,4 16.4,4 Z M16.5,15 L3.5,15 L3.5,10 L16.5,10 L16.5,15 Z M16.5,7 L3.5,7 L3.5,5.5 L16.5,5.5 L16.5,7 Z"></path></g>
+       <g id="dashboard"><path d="M3 10.5V4.5C3 4.08333 3.14583 3.72917 3.4375 3.4375C3.74306 3.14583 4.09722 3 4.5 3H9.25V10.5H3ZM10.75 3H15.5C15.9167 3 16.2708 3.14583 16.5625 3.4375C16.8542 3.72917 17 4.08333 17 4.5V8H10.75V3ZM10.75 17V9.5H17V15.5C17 15.9028 16.8542 16.2569 16.5625 16.5625C16.2708 16.8542 15.9167 17 15.5 17H10.75ZM3 12H9.25V17H4.5C4.09722 17 3.74306 16.8542 3.4375 16.5625C3.14583 16.2569 3 15.9028 3 15.5V12ZM4.5 9H7.75V4.5H4.5V9ZM12.25 6.5H15.5V4.5H12.25V6.5ZM12.25 11V15.5H15.5V11H12.25ZM4.5 13.5V15.5H7.75V13.5H4.5Z"></path></g>
+       <g id="bar-chart"><path d="M0 0h20v20H0z" fill="none" fill-rule="evenodd"></path><path d="M6.5 7v9H4V7h2.5zm5-3v12H9V4h2.5zm5 7v5H14v-5h2.5z"></path></g>
+diff --git a/chrome/browser/resources/webui_browser/icons.html.ts b/chrome/browser/resources/webui_browser/icons.html.ts
+index 06dfcf11fc..9e8948078d 100644
+--- a/chrome/browser/resources/webui_browser/icons.html.ts
++++ b/chrome/browser/resources/webui_browser/icons.html.ts
+@@ -49,7 +49,7 @@ if (document.documentElement.hasAttribute('webui-rounded-icons')) {
+         <path d="M6.184 13.602c-.157 0-.305-.032-.45-.086a1.182 1.182 0 0 1-.402-.266L2.75 10.648a1.174 1.174 0 0 1-.258-.39 1.167 1.167 0 0 1-.094-.457V6.184c0-.157.032-.305.086-.45.055-.144.145-.277.266-.402L5.332 2.75c.125-.121.258-.21.402-.266.145-.054.293-.086.45-.086h3.632c.157 0 .305.032.45.086.144.055.277.145.402.266l2.582 2.582c.121.125.21.258.266.402.054.145.086.293.086.45v3.632c0 .157-.032.305-.086.45a1.182 1.182 0 0 1-.266.402l-2.602 2.582c-.109.11-.238.195-.39.258-.149.062-.301.094-.457.094ZM8 8.852l1.367 1.347a.579.579 0 0 0 .418.184.577.577 0 0 0 .414-.184.577.577 0 0 0 .184-.414.579.579 0 0 0-.184-.418L8.852 8l1.347-1.367a.579.579 0 0 0 .184-.418.577.577 0 0 0-.184-.414.577.577 0 0 0-.414-.184.579.579 0 0 0-.418.184L8 7.148 6.633 5.801a.579.579 0 0 0-.418-.184.577.577 0 0 0-.414.184.577.577 0 0 0-.184.414c0 .156.063.297.184.418L7.148 8 5.801 9.367a.579.579 0 0 0-.184.418c0 .152.063.293.184.414a.577.577 0 0 0 .414.184.579.579 0 0 0 .418-.184Zm0 0"></path>
+       </g>
+       <g id="chrome-product" viewBox="0 0 16 16">
+-        <path d="M6.3 9.715a2.303 2.303 0 0 0 1.7.703c.668 0 1.234-.234 1.7-.703a2.3 2.3 0 0 0 .698-1.7c0-.663-.23-1.23-.699-1.699A2.314 2.314 0 0 0 8 5.617c-.668 0-1.234.235-1.7.7a2.311 2.311 0 0 0-.698 1.699A2.3 2.3 0 0 0 6.3 9.715ZM8 11.617c.121 0 .246-.004.375-.008.129-.007.254-.027.375-.058l-1.633 2.8c-1.601-.18-2.922-.874-3.957-2.085-1.039-1.211-1.558-2.625-1.558-4.25a6.283 6.283 0 0 1 .632-2.766l2.664 4.566A3.366 3.366 0 0 0 6.2 11.141 3.579 3.579 0 0 0 8 11.617Zm0-7.199c-.79 0-1.492.23-2.11.7a3.627 3.627 0 0 0-1.288 1.8L2.965 4.082a5.994 5.994 0 0 1 2.21-1.824A6.42 6.42 0 0 1 8 1.618c1.055 0 2.05.25 2.984.75a6.49 6.49 0 0 1 2.301 2.05Zm5.934 1.2c.168.386.285.78.359 1.183.07.398.105.804.105 1.215 0 1.722-.554 3.171-1.664 4.343-1.113 1.172-2.527 1.852-4.25 2.04l2.618-4.583c.152-.277.277-.566.363-.867.09-.3.137-.61.137-.933 0-.446-.086-.871-.25-1.282a3.94 3.94 0 0 0-.684-1.117Zm0 0"></path>
++        <path d="M10.04 8.49A4.50 4.50 0 1 1 9.69 3.50A0.77 0.77 0 0 1 8.48 4.45A2.97 2.97 0 1 0 8.71 7.74A0.77 0.77 0 0 1 10.04 8.49ZM5.96 7.51A4.50 4.50 0 1 1 6.31 12.50A0.77 0.77 0 0 1 7.52 11.55A2.97 2.97 0 1 0 7.29 8.26A0.77 0.77 0 0 1 5.96 7.51Z"></path>
+       </g>
+       <g id="chrome-extension" viewBox="0 0 16 16">
+         <path d="M3.602 13.602c-.332 0-.614-.118-.848-.356a1.142 1.142 0 0 1-.356-.848v-2.316c0-.145.047-.273.137-.387a.533.533 0 0 1 .348-.195c.324-.121.59-.316.8-.582C3.896 8.648 4 8.344 4 8c0-.344-.105-.648-.316-.918a1.814 1.814 0 0 0-.801-.582.512.512 0 0 1-.348-.203.624.624 0 0 1-.137-.399V3.602c0-.332.118-.614.356-.848.234-.238.516-.356.848-.356h2.796c0-.441.157-.82.465-1.132A1.545 1.545 0 0 1 7.996.8c.445 0 .824.152 1.137.465.312.308.469.687.469 1.132h2.796c.332 0 .614.118.848.356.238.234.356.516.356.848v2.796c.441 0 .82.157 1.132.465.309.309.465.688.465 1.133 0 .445-.152.824-.465 1.137a1.533 1.533 0 0 1-1.132.469v2.796c0 .332-.118.614-.356.848a1.142 1.142 0 0 1-.848.356Zm0-1.204h8.796V3.602H3.602v1.863c.5.223.89.566 1.171 1.027.286.461.426.965.426 1.508 0 .559-.14 1.066-.426 1.527a2.48 2.48 0 0 1-1.171 1.008ZM8 8Zm0 0"></path>
+@@ -99,7 +99,7 @@ if (document.documentElement.hasAttribute('webui-rounded-icons')) {
+         <path d="M 7.11 17 L 3 12.88 L 3 7.11 L 7.11 3 L 12.89 3 L 17 7.11 L 17 12.89 L 12.88 17 Z M 7.77 13.27 L 10 11.06 L 12.23 13.27 L 13.27 12.23 L 11.06 10 L 13.27 7.77 L 12.23 6.73 L 10 8.94 L 7.77 6.73 L 6.73 7.77 L 8.94 10 L 6.73 12.23 Z"/>
+       </g>
+       <g id="chrome-product" viewBox="0 0 16 16">
+-        <path d="M 4.92 7.5 c 0 0.71 0.25 1.31 0.76 1.82 c 0.51 0.51 1.12 0.76 1.82 0.76 c 0.7 0 1.31 -0.25 1.82 -0.76 c 0.51 -0.51 0.76 -1.12 0.76 -1.82 c 0 -0.7 -0.25 -1.31 -0.76 -1.82 a 2.49 2.49 0 0 0 -1.82 -0.76 c -0.7 0 -1.31 0.25 -1.82 0.76 a 2.49 2.49 0 0 0 -0.76 1.82 Z M 7.5 11.48 c 0.14 0 0.28 0 0.41 -0.02 c 0.13 -0.01 0.26 -0.04 0.39 -0.07 L 6.77 14.06 c -1.65 -0.19 -3.04 -0.89 -4.15 -2.12 C 1.5 10.71 0.94 9.24 0.94 7.55 c 0 -0.46 0.05 -0.9 0.13 -1.33 c 0.08 -0.44 0.22 -0.85 0.39 -1.25 l 2.63 4.55 c 0.34 0.59 0.81 1.07 1.41 1.43 c 0.6 0.36 1.26 0.54 2.01 0.54 Z m 0 -7.87 c -0.87 0 -1.65 0.25 -2.33 0.77 a 3.95 3.95 0 0 0 -1.42 1.94 L 2.21 3.66 a 6.79 6.79 0 0 1 2.27 -1.94 C 5.4 1.22 6.4 0.98 7.5 0.98 c 1.1 0 2.08 0.24 2.99 0.72 A 6.66 6.66 0 0 1 12.76 3.6 H 7.51 l -0.01 0.01 Z m 6.01 1.31 c 0.19 0.4 0.32 0.83 0.41 1.27 c 0.09 0.44 0.15 0.89 0.15 1.36 c 0 1.7 -0.55 3.16 -1.68 4.38 c -1.11 1.23 -2.47 1.93 -4.1 2.13 l 2.63 -4.55 c 0.17 -0.28 0.29 -0.59 0.38 -0.92 c 0.09 -0.34 0.15 -0.69 0.15 -1.05 c 0 -0.52 -0.09 -0.99 -0.28 -1.42 a 3.96 3.96 0 0 0 -0.74 -1.2 h 3.08 v 0.01 Z"/>
++        <path d="M10.04 8.49A4.50 4.50 0 1 1 9.69 3.50A0.77 0.77 0 0 1 8.48 4.45A2.97 2.97 0 1 0 8.71 7.74A0.77 0.77 0 0 1 10.04 8.49ZM5.96 7.51A4.50 4.50 0 1 1 6.31 12.50A0.77 0.77 0 0 1 7.52 11.55A2.97 2.97 0 1 0 7.29 8.26A0.77 0.77 0 0 1 5.96 7.51Z"/>
+       </g>
+       <g id="chrome-extension" viewBox="0 0 16 16">
+         <path d="M 3.6 13.73 c -0.37 0 -0.69 -0.13 -0.95 -0.39 a 1.28 1.28 0 0 1 -0.39 -0.95 v -2.87 c 0.42 -0.02 0.77 -0.18 1.05 -0.47 A 1.46 1.46 0 0 0 3.75 8 c 0 -0.41 -0.14 -0.76 -0.43 -1.05 a 1.51 1.51 0 0 0 -1.05 -0.47 V 3.6 c 0 -0.37 0.13 -0.69 0.39 -0.95 c 0.26 -0.26 0.57 -0.39 0.95 -0.39 h 2.68 c 0.03 -0.46 0.21 -0.84 0.53 -1.16 a 1.63 1.63 0 0 1 1.18 -0.47 c 0.46 0 0.86 0.16 1.18 0.47 c 0.33 0.31 0.51 0.7 0.54 1.16 h 2.68 c 0.37 0 0.69 0.13 0.95 0.39 c 0.26 0.26 0.39 0.57 0.39 0.95 v 2.68 c 0.46 0.03 0.84 0.21 1.16 0.53 c 0.32 0.33 0.47 0.72 0.47 1.18 c 0 0.46 -0.16 0.86 -0.47 1.18 c -0.31 0.33 -0.7 0.51 -1.16 0.54 v 2.68 c 0 0.37 -0.13 0.69 -0.39 0.95 c -0.26 0.26 -0.57 0.39 -0.95 0.39 Z m 0.05 -1.38 h 8.7 V 3.65 H 3.65 v 1.81 c 0.47 0.25 0.83 0.61 1.09 1.07 c 0.26 0.46 0.39 0.95 0.39 1.48 c 0 0.54 -0.13 1.05 -0.39 1.5 a 2.58 2.58 0 0 1 -1.09 1.04 Z M 8 8 Z"/>
+diff --git a/chrome/browser/ui/startup/startup_browser_creator_impl.cc b/chrome/browser/ui/startup/startup_browser_creator_impl.cc
+index 4d611bbdd2..db33ecbabf 100644
+--- a/chrome/browser/ui/startup/startup_browser_creator_impl.cc
++++ b/chrome/browser/ui/startup/startup_browser_creator_impl.cc
+@@ -700,7 +700,8 @@ StartupBrowserCreatorImpl::DetermineStartupTabs(
+       // should never be shown in the same session as any first-run onboarding
+       // tabs. It also shouldn't be shown with reset tabs that are required to
+       // always be the first foreground tab.
+-      if (!has_first_run_experience && reset_tabs.empty()) {
++      if ((!has_first_run_experience || whats_new::ShouldShowOnFirstRun()) &&
++          reset_tabs.empty()) {
+         StartupTabs new_features_tabs;
+         new_features_tabs = provider.GetNewFeaturesTabs(whats_new_enabled);
+         AppendTabs(new_features_tabs, &tabs);
 diff --git a/chrome/browser/ui/webui/whats_new/BUILD.gn b/chrome/browser/ui/webui/whats_new/BUILD.gn
 index be404f31fc..bf9c93775e 100644
 --- a/chrome/browser/ui/webui/whats_new/BUILD.gn
@@ -35,7 +156,7 @@ index be404f31fc..bf9c93775e 100644
      "//url",
    ]
 diff --git a/chrome/browser/ui/webui/whats_new/whats_new_fetcher.cc b/chrome/browser/ui/webui/whats_new/whats_new_fetcher.cc
-index 76f7dcd697..8e5a8c3f22 100644
+index 76f7dcd697..fcb6e97d4b 100644
 --- a/chrome/browser/ui/webui/whats_new/whats_new_fetcher.cc
 +++ b/chrome/browser/ui/webui/whats_new/whats_new_fetcher.cc
 @@ -39,6 +39,7 @@
@@ -56,22 +177,23 @@ index 76f7dcd697..8e5a8c3f22 100644
  
  // Query parameter telling the What's New page that Chrome shows its own native
  // "Sign in to Chrome on your phone" QR code bubble, so the page should hide its
-@@ -125,6 +128,14 @@ class WhatsNewFetcher {
+@@ -125,6 +128,15 @@ class WhatsNewFetcher {
      expected_origin_ = url::Origin::Create(server_url);
      startup_url_ = GetWebUIStartupURL();
  
 +#if BUILDFLAG(USE_RTCI_WEBRTC)
 +    // Chromium RTCI serves a self-contained offline What's New WebUI directly,
-+    // so open chrome://whats-new without contacting google.com.
++    // so open chrome://whats-new without contacting google.com or dropping the
++    // tab if the newly created window is still activating after first-run FRE.
 +    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-+        FROM_HERE, base::BindOnce(&WhatsNewFetcher::OpenWhatsNewTabForTest,
++        FROM_HERE, base::BindOnce(&WhatsNewFetcher::OpenWhatsNewTabOffline,
 +                                  base::Unretained(this)));
 +    return;
 +#else
      if (IsRemoteContentDisabled()) {
        // Don't fetch network content if this is the case, just pretend the tab
        // was retrieved successfully. Do so asynchronously to simulate the
-@@ -206,6 +217,7 @@ class WhatsNewFetcher {
+@@ -206,6 +218,7 @@ class WhatsNewFetcher {
          base::BindOnce(&WhatsNewFetcher::OnResponseLoaded,
                         base::Unretained(this)),
          kMaxDownloadBytes);
@@ -79,6 +201,18 @@ index 76f7dcd697..8e5a8c3f22 100644
    }
  
    ~WhatsNewFetcher() = default;
+@@ -233,6 +246,11 @@ class WhatsNewFetcher {
+     base::UmaHistogramEnumeration("WhatsNew.LoadEvent", event);
+   }
+ 
++  void OpenWhatsNewTabOffline() {
++    AddWhatsNewTab(browser_);
++    delete this;
++  }
++
+   void OpenWhatsNewTabForTest() {
+     if (!browser_->IsActive()) {
+       return;
 diff --git a/chrome/browser/ui/webui/whats_new/whats_new_ui.cc b/chrome/browser/ui/webui/whats_new/whats_new_ui.cc
 index 64a3b442ad..6f19c234e4 100644
 --- a/chrome/browser/ui/webui/whats_new/whats_new_ui.cc
@@ -480,7 +614,7 @@ index 64a3b442ad..6f19c234e4 100644
  
  }  // namespace
 diff --git a/chrome/browser/ui/webui/whats_new/whats_new_util.cc b/chrome/browser/ui/webui/whats_new/whats_new_util.cc
-index 7fec4a847d..3030ae3e00 100644
+index 7fec4a847d..8116b6bb69 100644
 --- a/chrome/browser/ui/webui/whats_new/whats_new_util.cc
 +++ b/chrome/browser/ui/webui/whats_new/whats_new_util.cc
 @@ -18,6 +18,7 @@
@@ -501,3 +635,276 @@ index 7fec4a847d..3030ae3e00 100644
    return true;
  #elif !BUILDFLAG(IS_CHROMEOS)
    return base::FeatureList::IsEnabled(whats_new::kForceEnabled);
+@@ -114,6 +116,14 @@ bool ShouldShowForState(PrefService* local_state,
+ #endif
+ }
+ 
++bool ShouldShowOnFirstRun() {
++#if BUILDFLAG(USE_RTCI_WEBRTC) && !BUILDFLAG(IS_CHROMEOS)
++  return true;
++#else
++  return false;
++#endif
++}
++
+ GURL GetWebUIStartupURL() {
+ #if !BUILDFLAG(IS_CHROMEOS)
+   return net::AppendQueryParameter(GURL(chrome::kChromeUIWhatsNewURL), "auto",
+diff --git a/chrome/browser/ui/webui/whats_new/whats_new_util.h b/chrome/browser/ui/webui/whats_new/whats_new_util.h
+index 65de66e91f..2c3f64163b 100644
+--- a/chrome/browser/ui/webui/whats_new/whats_new_util.h
++++ b/chrome/browser/ui/webui/whats_new/whats_new_util.h
+@@ -74,6 +74,11 @@ void SetChromeVersionForTests(int chrome_version);
+ bool ShouldShowForState(PrefService* local_state,
+                         bool promotional_tabs_enabled);
+ 
++// Returns true if the What's New page should still be opened immediately after
++// the first-run onboarding experience (used by Chromium RTCI's self-contained
++// offline release page).
++bool ShouldShowOnFirstRun();
++
+ // Return the startup URL for the WebUI page.
+ GURL GetWebUIStartupURL();
+ 
+diff --git a/components/omnibox/browser/vector_icons/chrome_product.icon b/components/omnibox/browser/vector_icons/chrome_product.icon
+index bf0481342d..d9ad4e3a76 100644
+--- a/components/omnibox/browser/vector_icons/chrome_product.icon
++++ b/components/omnibox/browser/vector_icons/chrome_product.icon
+@@ -1,48 +1,18 @@
+-// Copyright 2026 The Chromium Authors
++// Copyright 2026 The Chromium RTCI Authors
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
+ CANVAS_DIMENSIONS, 24,
+ FILL_RULE_NONZERO,
+-MOVE_TO, 9.18f, 14.9f,
+-R_CUBIC_TO, 0.78f, 0.79f, 1.72f, 1.18f, 2.82f, 1.18f,
+-R_CUBIC_TO, 1.1f, 0, 2.04f, -0.39f, 2.82f, -1.18f,
+-R_CUBIC_TO, 0.79f, -0.78f, 1.18f, -1.72f, 1.18f, -2.82f,
+-R_CUBIC_TO, 0, -1.1f, -0.39f, -2.04f, -1.18f, -2.82f,
+-R_CUBIC_TO, -0.78f, -0.78f, -1.72f, -1.18f, -2.82f, -1.18f,
+-R_CUBIC_TO, -1.1f, 0, -2.04f, 0.39f, -2.82f, 1.18f,
+-CUBIC_TO, 8.39f, 10.04f, 8, 10.98f, 8, 12.07f,
+-R_CUBIC_TO, 0, 1.1f, 0.39f, 2.04f, 1.18f, 2.82f,
++MOVE_TO, 15.06f, 12.74f,
++ARC_TO, 6.75f, 6.75f, 0, 1, 1, 14.53f, 5.26f,
++ARC_TO, 1.15f, 1.15f, 0, 0, 1, 12.71f, 6.67f,
++ARC_TO, 4.45f, 4.45f, 0, 1, 0, 13.07f, 11.60f,
++ARC_TO, 1.15f, 1.15f, 0, 0, 1, 15.06f, 12.74f,
+ CLOSE,
+-MOVE_TO, 12, 18.07f,
+-R_CUBIC_TO, 0.22f, 0, 0.43f, -0.01f, 0.63f, -0.02f,
+-R_CUBIC_TO, 0.2f, -0.02f, 0.4f, -0.05f, 0.6f, -0.1f,
+-LINE_TO, 10.88f, 22,
+-R_CUBIC_TO, -2.52f, -0.28f, -4.62f, -1.36f, -6.32f, -3.24f,
+-CUBIC_TO, 2.85f, 16.89f, 2, 14.66f, 2, 12.07f,
+-R_CUBIC_TO, 0, -0.7f, 0.07f, -1.38f, 0.2f, -2.03f,
+-R_CUBIC_TO, 0.13f, -0.66f, 0.34f, -1.29f, 0.6f, -1.89f,
+-R_LINE_TO, 4, 6.93f,
+-R_ARC_TO, 5.97f, 5.97f, 0, 0, 0, 2.15f, 2.18f,
+-R_CUBIC_TO, 0.92f, 0.55f, 1.93f, 0.82f, 3.05f, 0.82f,
+-CLOSE,
+-R_MOVE_TO, 0, -12,
+-R_CUBIC_TO, -1.33f, 0, -2.52f, 0.39f, -3.55f, 1.16f,
+-CUBIC_TO, 7.42f, 8.01f, 6.7f, 9, 6.3f, 10.2f,
+-LINE_TO, 3.95f, 6.15f,
+-R_ARC_TO, 10.3f, 10.3f, 0, 0, 1, 3.46f, -2.96f,
+-R_CUBIC_TO, 1.39f, -0.74f, 2.92f, -1.11f, 4.59f, -1.11f,
+-R_CUBIC_TO, 1.65f, 0, 3.17f, 0.36f, 4.55f, 1.09f,
+-ARC_TO, 10.17f, 10.17f, 0, 0, 1, 20, 6.07f,
+-CLOSE,
+-R_MOVE_TO, 9.15f, 2,
+-R_CUBIC_TO, 0.29f, 0.62f, 0.5f, 1.26f, 0.64f, 1.93f,
+-R_CUBIC_TO, 0.14f, 0.67f, 0.21f, 1.36f, 0.21f, 2.07f,
+-R_CUBIC_TO, 0, 2.59f, -0.85f, 4.81f, -2.54f, 6.68f,
+-R_CUBIC_TO, -1.69f, 1.87f, -3.78f, 2.95f, -6.26f, 3.25f,
+-R_LINE_TO, 4, -6.93f,
+-R_CUBIC_TO, 0.25f, -0.43f, 0.45f, -0.9f, 0.59f, -1.41f,
+-R_CUBIC_TO, 0.14f, -0.51f, 0.21f, -1.04f, 0.21f, -1.59f,
+-R_CUBIC_TO, 0, -0.78f, -0.14f, -1.51f, -0.41f, -2.19f,
+-R_ARC_TO, 6.07f, 6.07f, 0, 0, 0, -1.14f, -1.81f,
++MOVE_TO, 8.94f, 11.26f,
++ARC_TO, 6.75f, 6.75f, 0, 1, 1, 9.47f, 18.74f,
++ARC_TO, 1.15f, 1.15f, 0, 0, 1, 11.29f, 17.33f,
++ARC_TO, 4.45f, 4.45f, 0, 1, 0, 10.93f, 12.40f,
++ARC_TO, 1.15f, 1.15f, 0, 0, 1, 8.94f, 11.26f,
+ CLOSE
+diff --git a/components/vector_icons/chromium/product.icon b/components/vector_icons/chromium/product.icon
+index 072c907d5b..d9ad4e3a76 100644
+--- a/components/vector_icons/chromium/product.icon
++++ b/components/vector_icons/chromium/product.icon
+@@ -1,30 +1,18 @@
+-// Copyright 2015 The Chromium Authors
++// Copyright 2026 The Chromium RTCI Authors
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
+ CANVAS_DIMENSIONS, 24,
+-MOVE_TO, 12, 7.5,
+-R_H_LINE_TO, 8.9,
+-CUBIC_TO, 19.3, 4.2, 15.9, 2, 12, 2,
+-CUBIC_TO, 8.9, 2, 6.1, 3.4, 4.3, 5.6,
+-R_LINE_TO, 3.3, 5.7,
+-R_CUBIC_TO, 0.3, -2.1, 2.2, -3.8, 4.4, -3.8,
++FILL_RULE_NONZERO,
++MOVE_TO, 15.06f, 12.74f,
++ARC_TO, 6.75f, 6.75f, 0, 1, 1, 14.53f, 5.26f,
++ARC_TO, 1.15f, 1.15f, 0, 0, 1, 12.71f, 6.67f,
++ARC_TO, 4.45f, 4.45f, 0, 1, 0, 13.07f, 11.60f,
++ARC_TO, 1.15f, 1.15f, 0, 0, 1, 15.06f, 12.74f,
+ CLOSE,
+-R_MOVE_TO, 0, 9,
+-R_CUBIC_TO, -1.7, 0, -3.1, -0.9, -3.9, -2.3,
+-LINE_TO, 3.6, 6.5,
+-CUBIC_TO, 2.6, 8.1, 2, 10, 2, 12,
+-R_CUBIC_TO, 0, 5, 3.6, 9.1, 8.4, 9.9,
+-R_LINE_TO, 3.3, -5.7,
+-R_CUBIC_TO, -0.6, 0.2, -1.1, 0.3, -1.7, 0.3,
+-CLOSE,
+-R_MOVE_TO, 4.5, -4.5,
+-R_CUBIC_TO, 0, 0.8, -0.2, 1.6, -0.6, 2.2,
+-LINE_TO, 11.4, 22,
+-R_H_LINE_TO, 0.6,
+-R_CUBIC_TO, 5.5, 0, 10, -4.5, 10, -10,
+-R_CUBIC_TO, 0, -1.2, -0.2, -2.4, -0.6, -3.5,
+-R_H_LINE_TO, -6.6,
+-R_CUBIC_TO, 1, 0.8, 1.7, 2.1, 1.7, 3.5,
+-CLOSE,
+-CIRCLE, 12, 12, 3.5
++MOVE_TO, 8.94f, 11.26f,
++ARC_TO, 6.75f, 6.75f, 0, 1, 1, 9.47f, 18.74f,
++ARC_TO, 1.15f, 1.15f, 0, 0, 1, 11.29f, 17.33f,
++ARC_TO, 4.45f, 4.45f, 0, 1, 0, 10.93f, 12.40f,
++ARC_TO, 1.15f, 1.15f, 0, 0, 1, 8.94f, 11.26f,
++CLOSE
+diff --git a/components/vector_icons/chromium/product_refresh.icon b/components/vector_icons/chromium/product_refresh.icon
+index 9551dab91d..52f3a1a0b0 100644
+--- a/components/vector_icons/chromium/product_refresh.icon
++++ b/components/vector_icons/chromium/product_refresh.icon
+@@ -1,79 +1,24 @@
+-// Copyright 2024 The Chromium Authors
++// Copyright 2026 The Chromium RTCI Authors
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
+ CANVAS_DIMENSIONS, 24,
+ FILL_RULE_NONZERO,
+-// Transparent
+-PATH_COLOR_ARGB, 0xFF, 0xFF, 0xFF, 0xFF,
+-MOVE_TO, 12, 17.99,
+-CUBIC_TO, 15.31, 17.99, 18, 15.31, 18, 11.99,
+-CUBIC_TO, 18, 8.68, 15.31, 5.99, 12, 5.99,
+-CUBIC_TO, 8.69, 5.99, 6, 8.68, 6, 11.99,
+-CUBIC_TO, 6, 15.31, 8.69, 17.99, 12, 17.99,
++// Upper-left cyan ring
++PATH_COLOR_ARGB, 0xFF, 0x00, 0xC8, 0xFF,
++MOVE_TO, 15.06f, 12.74f,
++ARC_TO, 6.75f, 6.75f, 0, 1, 1, 14.53f, 5.26f,
++ARC_TO, 1.15f, 1.15f, 0, 0, 1, 12.71f, 6.67f,
++ARC_TO, 4.45f, 4.45f, 0, 1, 0, 13.07f, 11.60f,
++ARC_TO, 1.15f, 1.15f, 0, 0, 1, 15.06f, 12.74f,
+ CLOSE,
+ NEW_PATH,
+ FILL_RULE_NONZERO,
+-// Right color
+-PATH_COLOR_ARGB, 0xFF, 0xAE, 0xCB, 0xFA,
+-MOVE_TO, 17.2, 15,
+-LINE_TO, 12.01, 23.99,
+-CUBIC_TO, 14.11, 23.99, 16.18, 23.44, 18, 22.39,
+-CUBIC_TO, 19.83, 21.33, 21.34, 19.82, 22.4, 18,
+-CUBIC_TO, 23.45, 16.17, 24, 14.1, 24, 12,
+-CUBIC_TO, 24, 9.89, 23.44, 7.82, 22.38, 6,
+-LINE_TO, 12, 6,
+-LINE_TO, 11.99, 6.01,
+-CUBIC_TO, 13.05, 6, 14.08, 6.28, 15, 6.8,
+-CUBIC_TO, 15.91, 7.33, 16.67, 8.08, 17.2, 9,
+-CUBIC_TO, 17.73, 9.91, 18, 10.94, 18, 12,
+-CUBIC_TO, 18, 13.05, 17.72, 14.09, 17.2, 15,
+-V_LINE_TO, 15,
+-CLOSE,
+-NEW_PATH,
+-FILL_RULE_NONZERO,
+-// Left color
+-PATH_COLOR_ARGB, 0xFF, 0x66, 0x9D, 0xF6,
+-MOVE_TO, 6.8, 15,
+-LINE_TO, 1.61, 6.01,
+-CUBIC_TO, 0.56, 7.83, 0, 9.9, 0, 12.01,
+-CUBIC_TO, 0, 14.11, 0.56, 16.18, 1.61, 18.01,
+-CUBIC_TO, 2.66, 19.83, 4.18, 21.34, 6.01, 22.39,
+-CUBIC_TO, 7.83, 23.44, 9.9, 23.99, 12.01, 23.99,
+-LINE_TO, 17.2, 15,
+-V_LINE_TO, 14.99,
+-CUBIC_TO, 16.67, 15.9, 15.92, 16.66, 15, 17.19,
+-CUBIC_TO, 14.09, 17.72, 13.06, 18, 12, 18,
+-CUBIC_TO, 10.95, 18, 9.91, 17.73, 9, 17.2,
+-CUBIC_TO, 8.09, 16.67, 7.33, 15.91, 6.8, 15,
+-V_LINE_TO, 15,
+-CLOSE,
+-NEW_PATH,
+-FILL_RULE_NONZERO,
+-// Central color
+-PATH_COLOR_ARGB, 0xFF, 0x1A, 0x73, 0xE8,
+-MOVE_TO, 12, 16.75,
+-CUBIC_TO, 14.62, 16.75, 16.75, 14.62, 16.75, 12,
+-CUBIC_TO, 16.75, 9.38, 14.62, 7.25, 12, 7.25,
+-CUBIC_TO, 9.38, 7.25, 7.25, 9.38, 7.25, 12,
+-CUBIC_TO, 7.25, 14.62, 9.38, 16.75, 12, 16.75,
+-CLOSE,
+-NEW_PATH,
+-FILL_RULE_NONZERO,
+-// Upper color
+-PATH_COLOR_ARGB, 0xFF, 0x19, 0x67, 0xD2,
+-MOVE_TO, 12, 6,
+-H_LINE_TO, 22.38,
+-CUBIC_TO, 21.33, 4.18, 19.82, 2.66, 17.99, 1.61,
+-CUBIC_TO, 16.17, 0.55, 14.1, 0, 11.99, 0,
+-CUBIC_TO, 9.89, 0, 7.82, 0.56, 6, 1.61,
+-CUBIC_TO, 4.17, 2.67, 2.66, 4.18, 1.61, 6.01,
+-LINE_TO, 6.8, 15,
+-LINE_TO, 6.81, 15,
+-CUBIC_TO, 6.28, 14.09, 6, 13.06, 6, 12,
+-CUBIC_TO, 6, 10.95, 6.27, 9.91, 6.8, 9,
+-CUBIC_TO, 7.33, 8.09, 8.08, 7.33, 9, 6.8,
+-CUBIC_TO, 9.91, 6.28, 10.95, 6, 12, 6,
+-V_LINE_TO, 6,
+-CLOSE,
+-NEW_PATH
++// Lower-right titanium ring
++PATH_COLOR_ARGB, 0xFF, 0x8E, 0x9B, 0xB8,
++MOVE_TO, 8.94f, 11.26f,
++ARC_TO, 6.75f, 6.75f, 0, 1, 1, 9.47f, 18.74f,
++ARC_TO, 1.15f, 1.15f, 0, 0, 1, 11.29f, 17.33f,
++ARC_TO, 4.45f, 4.45f, 0, 1, 0, 10.93f, 12.40f,
++ARC_TO, 1.15f, 1.15f, 0, 0, 1, 8.94f, 11.26f,
++CLOSE
+diff --git a/ui/webui/resources/cr_elements/icons.html.ts b/ui/webui/resources/cr_elements/icons.html.ts
+index e9d68653d5..c1c3e3f500 100644
+--- a/ui/webui/resources/cr_elements/icons.html.ts
++++ b/ui/webui/resources/cr_elements/icons.html.ts
+@@ -92,7 +92,7 @@ if (document.documentElement.hasAttribute('webui-rounded-icons')) {
+         <path d="m13.05 12-4.1-4.102a.87.87 0 0 1-.274-.636.87.87 0 0 1 .273-.637.879.879 0 0 1 1.277 0l4.75 4.75a.84.84 0 0 1 .188.29c.04.105.063.218.063.335 0 .117-.024.23-.063.336a.84.84 0 0 1-.187.289l-4.75 4.75a.822.822 0 0 1-.625.262.902.902 0 0 1-.625-.285.883.883 0 0 1-.278-.641.88.88 0 0 1 .278-.637Zm0 0"></path>
+       </g>
+       <g id="chrome-product">
+-        <path d="M9.45 14.574c.698.7 1.55 1.051 2.55 1.051 1 0 1.852-.352 2.55-1.05.7-.7 1.052-1.552 1.052-2.552s-.352-1.847-1.051-2.546C13.85 8.773 13 8.426 12 8.426c-1 0-1.852.347-2.55 1.05-.7.7-1.052 1.547-1.052 2.547 0 1 .352 1.852 1.051 2.551ZM12 17.426c.184 0 .371-.004.563-.012.19-.012.378-.039.562-.09l-2.45 4.2c-2.402-.266-4.378-1.31-5.937-3.126-1.558-1.816-2.34-3.941-2.34-6.375 0-.714.082-1.418.239-2.109.16-.691.398-1.371.715-2.039l4 6.852A4.988 4.988 0 0 0 9.3 16.71a5.346 5.346 0 0 0 2.699.715Zm0-10.801a5.114 5.114 0 0 0-3.164 1.05 5.499 5.499 0 0 0-1.938 2.7L4.45 6.125a8.93 8.93 0 0 1 3.313-2.738A9.61 9.61 0 0 1 12 2.426c1.582 0 3.074.375 4.477 1.125a9.739 9.739 0 0 1 3.449 3.074Zm8.898 1.8c.25.583.43 1.177.54 1.774.109.602.164 1.211.164 1.824 0 2.586-.836 4.754-2.5 6.516-1.668 1.758-3.793 2.777-6.375 3.063l3.921-6.875c.235-.418.418-.852.551-1.301a5.058 5.058 0 0 0-.176-3.324A5.943 5.943 0 0 0 16 8.426Zm0 0"></path>
++        <path d="M15.06 12.74A6.75 6.75 0 1 1 14.53 5.26A1.15 1.15 0 0 1 12.71 6.67A4.45 4.45 0 1 0 13.07 11.60A1.15 1.15 0 0 1 15.06 12.74ZM8.94 11.26A6.75 6.75 0 1 1 9.47 18.74A1.15 1.15 0 0 1 11.29 17.33A4.45 4.45 0 1 0 10.93 12.40A1.15 1.15 0 0 1 8.94 11.26Z"></path>
+       </g>
+       <g id="close">
+         <path d="m12 13.273-4.102 4.102a.816.816 0 0 1-.625.262.91.91 0 0 1-.625-.285.879.879 0 0 1 0-1.278L10.727 12 6.625 7.898a.83.83 0 0 1-.262-.636.914.914 0 0 1 .285-.637.879.879 0 0 1 1.278 0L12 10.727l4.102-4.102a.87.87 0 0 1 .636-.273.87.87 0 0 1 .637.273.87.87 0 0 1 .273.637.87.87 0 0 1-.273.636L13.273 12l4.102 4.102c.184.183.273.39.273.625 0 .23-.09.441-.273.625a.87.87 0 0 1-.637.273.87.87 0 0 1-.636-.273Zm0 0"></path>
+@@ -310,7 +310,7 @@ if (document.documentElement.hasAttribute('webui-rounded-icons')) {
+         <path d="M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"></path>
+       </g>
+       <g id="chrome-product" viewBox="0 -960 960 960">
+-        <path d="M336-479q0 60 42 102t102 42q60 0 102-42t42-102q0-60-42-102t-102-42q-60 0-102 42t-42 102Zm144 216q11 0 22.5-.5T525-267L427-99q-144-16-237.5-125T96-479q0-43 9.5-84.5T134-645l160 274q28 51 78 79.5T480-263Zm0-432q-71 0-126.5 42T276-545l-98-170q53-71 132.5-109.5T480-863q95 0 179 45t138 123H480Zm356 72q15 35 21.5 71t6.5 73q0 155-100 260.5T509-96l157-275q14-25 22-52t8-56q0-40-15-77t-41-67h196Z">
++        <path d="M602.60 -450.35A270.00 270.00 0 1 1 581.16 -749.72A46.00 46.00 0 0 1 508.53 -693.25A178.00 178.00 0 1 0 522.66 -495.89A46.00 46.00 0 0 1 602.60 -450.35ZM357.40 -509.65A270.00 270.00 0 1 1 378.84 -210.28A46.00 46.00 0 0 1 451.47 -266.75A178.00 178.00 0 1 0 437.34 -464.11A46.00 46.00 0 0 1 357.40 -509.65Z">
+         </path>
+       </g>
+       <g id="close">
+diff --git a/ui/webui/resources/images/chrome_logo_dark.svg b/ui/webui/resources/images/chrome_logo_dark.svg
+index 19ba047be4..66319680d2 100644
+--- a/ui/webui/resources/images/chrome_logo_dark.svg
++++ b/ui/webui/resources/images/chrome_logo_dark.svg
+@@ -1 +1 @@
+-<svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><g clip-path="url(#a)" fill="#fff"><path d="M5.225 10.265A6.996 6.996 0 0 1 12 5h9.733a11.976 11.976 0 0 0-19.512.061l3.004 5.204zM22.898 7h-6.003a6.979 6.979 0 0 1 1.162 8.498l.008.004-4.872 8.438A11.98 11.98 0 0 0 22.898 7zm-9.009 11.735A6.964 6.964 0 0 1 5.944 15.5l-.004.002-4.87-8.435a11.98 11.98 0 0 0 9.812 16.877l3.007-5.21z"/><path d="M12 17a5 5 0 1 0 0-10 5 5 0 0 0 0 10z"/></g><defs><clipPath id="a"><path fill="#fff" d="M0 0h24v24H0z"/></clipPath></defs></svg>
+\ No newline at end of file
++<svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M15.06 12.74A6.75 6.75 0 1 1 14.53 5.26A1.15 1.15 0 0 1 12.71 6.67A4.45 4.45 0 1 0 13.07 11.60A1.15 1.15 0 0 1 15.06 12.74Z" fill="#38BDF8"/><path d="M8.94 11.26A6.75 6.75 0 1 1 9.47 18.74A1.15 1.15 0 0 1 11.29 17.33A4.45 4.45 0 1 0 10.93 12.40A1.15 1.15 0 0 1 8.94 11.26Z" fill="#E2E8F0"/></svg>

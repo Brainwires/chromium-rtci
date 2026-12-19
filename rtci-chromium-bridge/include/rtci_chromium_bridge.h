@@ -19,7 +19,7 @@
 extern "C" {
 #endif
 
-#define RTCI_CR_ABI_VERSION 2u
+#define RTCI_CR_ABI_VERSION 3u
 
 typedef struct RtciCrFactory RtciCrFactory;
 typedef struct RtciCrPeerConnection RtciCrPeerConnection;
@@ -112,6 +112,15 @@ typedef struct RtciCrCallbacks {
                         uint32_t ssrc,
                         const uint8_t* rtp_bytes,
                         size_t len);
+  /* Fired when a remote PLI/FIR or local pacer discard requests a video keyframe. */
+  void (*on_keyframe_request)(void* user_data,
+                              uint32_t transceiver_id,
+                              uint32_t ssrc);
+  /* Fired when REMB or GCC/TWCC pacer feedback updates a sender's target bitrate. */
+  void (*on_target_bitrate)(void* user_data,
+                            uint32_t transceiver_id,
+                            uint32_t ssrc,
+                            uint64_t bitrate_bps);
 } RtciCrCallbacks;
 
 /* Sandbox-brokered socket callbacks (e.g. Chromium P2PSocketManager / Mojo). */
@@ -225,6 +234,16 @@ int64_t rtci_cr_pc_add_transceiver(RtciCrPeerConnection* pc,
                                    RtciCrTransceiverDirection direction);
 uint32_t rtci_cr_pc_transceiver_ssrc(RtciCrPeerConnection* pc,
                                      uint32_t transceiver_id);
+RtciCrStatus rtci_cr_pc_set_transceiver_direction(
+    RtciCrPeerConnection* pc,
+    uint32_t transceiver_id,
+    RtciCrTransceiverDirection direction);
+uint64_t rtci_cr_pc_target_bitrate(RtciCrPeerConnection* pc,
+                                   uint32_t transceiver_id);
+RtciCrStatus rtci_cr_pc_send_pli(RtciCrPeerConnection* pc, uint32_t media_ssrc);
+RtciCrStatus rtci_cr_pc_send_remb(RtciCrPeerConnection* pc,
+                                  uint32_t media_ssrc,
+                                  uint64_t bitrate_bps);
 RtciCrStatus rtci_cr_pc_write_rtp(RtciCrPeerConnection* pc,
                                   uint32_t transceiver_id,
                                   const uint8_t* rtp_bytes,

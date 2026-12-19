@@ -23,7 +23,7 @@ index 5a8821b2a5..31284bbd1a 100644
  
  specific_include_rules = {
 diff --git a/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc b/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc
-index 40fae35525..e5241d0412 100644
+index 40fae35525..6bcb4149ae 100644
 --- a/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc
 +++ b/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc
 @@ -104,9 +104,16 @@
@@ -79,7 +79,7 @@ index 40fae35525..e5241d0412 100644
  
    webrtc::PeerConnectionFactoryInterface::Options factory_options;
    factory_options.disable_encryption =
-@@ -988,6 +1009,41 @@ PeerConnectionDependencyFactory::CreatePeerConnection(
+@@ -988,6 +1009,64 @@ PeerConnectionDependencyFactory::CreatePeerConnection(
      return nullptr;
    }
  
@@ -110,6 +110,29 @@ index 40fae35525..e5241d0412 100644
 +  rtci_deps.audio_encoder_factory = rtci_audio_encoder_factory_;
 +  rtci_deps.audio_decoder_factory = rtci_audio_decoder_factory_;
 +  rtci_deps.tracer = std::move(tracer);
++  if (Platform::Current()->ShouldEnforceWebRTCRoutingPreferences() &&
++      web_frame && web_frame->View()) {
++    mojom::blink::WebRtcIpHandlingPolicy ip_policy =
++        mojom::blink::WebRtcIpHandlingPolicy::kDefault;
++    uint16_t min_port = 0;
++    uint16_t max_port = 0;
++    bool allow_mdns_obfuscation = true;
++    Platform::Current()->GetWebRTCRendererPreferences(
++        web_frame, &ip_policy, &min_port, &max_port, &allow_mdns_obfuscation);
++    switch (ip_policy) {
++      case mojom::blink::WebRtcIpHandlingPolicy::kDisableNonProxiedUdp:
++        rtci_deps.disable_non_proxied_udp = true;
++        rtci_deps.default_public_interface_only = true;
++        break;
++      case mojom::blink::WebRtcIpHandlingPolicy::kDefaultPublicInterfaceOnly:
++        rtci_deps.default_public_interface_only = true;
++        break;
++      case mojom::blink::WebRtcIpHandlingPolicy::
++          kDefaultPublicAndPrivateInterfaces:
++      case mojom::blink::WebRtcIpHandlingPolicy::kDefault:
++        break;
++    }
++  }
 +  auto rtci_pc_or_error = rtci_chromium::CreateRtciPeerConnection(
 +      config, observer, std::move(rtci_deps));
 +  if (rtci_pc_or_error.ok()) {
@@ -121,7 +144,7 @@ index 40fae35525..e5241d0412 100644
    webrtc::PeerConnectionDependencies dependencies(observer);
    dependencies.tracer = std::move(tracer);
    // |web_frame| may be null in tests, e.g. if
-@@ -1007,6 +1063,7 @@ PeerConnectionDependencyFactory::CreatePeerConnection(
+@@ -1007,6 +1086,7 @@ PeerConnectionDependencyFactory::CreatePeerConnection(
      ThrowExceptionFromRTCError(pc_or_error.error(), exception_state);
      return nullptr;
    }
@@ -129,7 +152,7 @@ index 40fae35525..e5241d0412 100644
  }
  
  std::unique_ptr<webrtc::PortAllocator>
-@@ -1192,6 +1249,12 @@ void PeerConnectionDependencyFactory::CleanupPeerConnectionFactory() {
+@@ -1192,6 +1272,12 @@ void PeerConnectionDependencyFactory::CleanupPeerConnectionFactory() {
    DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
    DVLOG(1) << "PeerConnectionDependencyFactory::CleanupPeerConnectionFactory()";
    socket_factory_ = nullptr;

@@ -30,6 +30,8 @@ use rtci::peer_connection::state::{
 };
 use rtci::peer_connection::transport::RTCIceCandidateInit;
 use rtci::peer_connection::{RTCPeerConnection, RTCPeerConnectionBuilder};
+use rtci::rtcp::payload_feedbacks::picture_loss_indication::PictureLossIndication;
+use rtci::rtcp::payload_feedbacks::receiver_estimated_maximum_bitrate::ReceiverEstimatedMaximumBitrate;
 use rtci::rtp_transceiver::rtp_sender::RtpCodecKind;
 use rtci::rtp_transceiver::{RTCRtpTransceiverDirection, RTCRtpTransceiverInit};
 use rtci::sansio::Protocol;
@@ -64,7 +66,7 @@ use std::time::{Duration, Instant};
 const VERSION_CSTR: &[u8] = concat!("rtci-chromium-bridge/", env!("CARGO_PKG_VERSION"), "\0").as_bytes();
 
 /// Monotonic ABI version for the Chromium bridge header.
-pub const RTCI_CR_ABI_VERSION: u32 = 2;
+pub const RTCI_CR_ABI_VERSION: u32 = 3;
 
 // Global lightweight telemetry counters exposed via `rtci_cr_engine_metrics_json`.
 static FACTORIES_ACTIVE: AtomicUsize = AtomicUsize::new(0);
@@ -72,6 +74,9 @@ static PCS_CREATED: AtomicU64 = AtomicU64::new(0);
 static PCS_ACTIVE: AtomicUsize = AtomicUsize::new(0);
 static DCS_CREATED: AtomicU64 = AtomicU64::new(0);
 static RTP_PACKETS_WRITTEN: AtomicU64 = AtomicU64::new(0);
+static RTCP_PLIS_SENT: AtomicU64 = AtomicU64::new(0);
+static RTCP_KEYFRAMES_REQUESTED: AtomicU64 = AtomicU64::new(0);
+static RTCP_REMBS_RECEIVED: AtomicU64 = AtomicU64::new(0);
 static DC_BYTES_SENT: AtomicU64 = AtomicU64::new(0);
 static DC_BYTES_RECEIVED: AtomicU64 = AtomicU64::new(0);
 
@@ -417,6 +422,19 @@ pub struct RtciCrCallbacks {
             ssrc: u32,
             rtp_bytes: *const u8,
             len: usize,
+        ),
+    >,
+    /// Fired when a remote PLI/FIR or local pacer discard requests a video keyframe.
+    pub on_keyframe_request: Option<
+        unsafe extern "C" fn(user_data: *mut c_void, transceiver_id: u32, ssrc: u32),
+    >,
+    /// Fired when REMB or GCC/TWCC pacer feedback updates a sender's target bitrate.
+    pub on_target_bitrate: Option<
+        unsafe extern "C" fn(
+            user_data: *mut c_void,
+            transceiver_id: u32,
+            ssrc: u32,
+            bitrate_bps: u64,
         ),
     >,
 }
@@ -1270,6 +1288,75 @@ fn dispatch_event(
                 }
                 _ => {}
             },
+            RTCPeerConnectionEvent::OnKeyFrameRequest { sender, .. } => {
+                RTCP_KEYFRAMES_REQUESTED.fetch_add(1, Ordering::Relaxed);
+                if let Some(cb) = callbacks.on_keyframe_request {
+                    let (tx_id, ssrc) = call_on_peer(handle, move |d| {
+                        let tx_ids: Vec<_> = d.pc_mut().get_transceivers().collect();
+                        let tx_idx = tx_ids
+                            .into_iter()
+                            .find(|&tx| {
+                                d.pc_mut()
+                                    .rtp_transceiver(tx)
+                                    .and_then(|t| t.sender())
+                                    == Some(sender)
+                            })
+                            .map_or(u32::MAX, |tx| tx as u32);
+                        let ssrc = d
+                            .pc_mut()
+                            .rtp_sender(sender)
+                            .and_then(|mut s| {
+                                s.get_parameters()
+                                    .encodings
+                                    .first()
+                                    .and_then(|e| e.rtp_coding_parameters.ssrc)
+                            })
+                            .unwrap_or(0);
+                        (tx_idx, ssrc)
+                    })
+                    .unwrap_or((u32::MAX, 0));
+                    // SAFETY: Callback and `user_data` are valid while `callbacks_active` is true.
+                    unsafe { cb(user_data.0, tx_id, ssrc) };
+                }
+            }
+            RTCPeerConnectionEvent::OnPacerDiscard {
+                sender,
+                target_bitrate,
+                ..
+            } => {
+                if let Some(cb) = callbacks.on_target_bitrate
+                    && target_bitrate.is_finite()
+                    && target_bitrate > 0.0
+                {
+                    let (tx_id, ssrc) = call_on_peer(handle, move |d| {
+                        let tx_ids: Vec<_> = d.pc_mut().get_transceivers().collect();
+                        let tx_idx = tx_ids
+                            .into_iter()
+                            .find(|&tx| {
+                                d.pc_mut()
+                                    .rtp_transceiver(tx)
+                                    .and_then(|t| t.sender())
+                                    == Some(sender)
+                            })
+                            .map_or(u32::MAX, |tx| tx as u32);
+                        let ssrc = d
+                            .pc_mut()
+                            .rtp_sender(sender)
+                            .and_then(|mut s| {
+                                s.get_parameters()
+                                    .encodings
+                                    .first()
+                                    .and_then(|e| e.rtp_coding_parameters.ssrc)
+                            })
+                            .unwrap_or(0);
+                        (tx_idx, ssrc)
+                    })
+                    .unwrap_or((u32::MAX, 0));
+                    let bps = target_bitrate.round() as u64;
+                    // SAFETY: Callback and `user_data` are valid while `callbacks_active` is true.
+                    unsafe { cb(user_data.0, tx_id, ssrc, bps) };
+                }
+            }
             _ => {}
         },
         PeerTaskEvent::Message(tagged) => match tagged.message {
@@ -1295,6 +1382,30 @@ fn dispatch_event(
                 {
                     // SAFETY: Callback and `user_data` are valid while `callbacks_active` is true.
                     unsafe { cb(user_data.0, pkt.header.ssrc, bytes.as_ptr(), bytes.len()) };
+                }
+            }
+            RTCMessage::RtcpPacket(_track_id, packets) => {
+                if let Some(cb) = callbacks.on_target_bitrate {
+                    for pkt in &packets {
+                        if let Some(remb) = pkt
+                            .as_any()
+                            .downcast_ref::<ReceiverEstimatedMaximumBitrate>()
+                            && remb.bitrate.is_finite()
+                            && remb.bitrate > 0.0
+                        {
+                            RTCP_REMBS_RECEIVED.fetch_add(1, Ordering::Relaxed);
+                            let bps = remb.bitrate.round() as u64;
+                            if remb.ssrcs.is_empty() {
+                                // SAFETY: Callback and `user_data` are valid while `callbacks_active` is true.
+                                unsafe { cb(user_data.0, u32::MAX, 0, bps) };
+                            } else {
+                                for &ssrc in &remb.ssrcs {
+                                    // SAFETY: Callback and `user_data` are valid while `callbacks_active` is true.
+                                    unsafe { cb(user_data.0, u32::MAX, ssrc, bps) };
+                                }
+                            }
+                        }
+                    }
                 }
             }
             _ => {}
@@ -2104,6 +2215,216 @@ pub unsafe extern "C" fn rtci_cr_pc_transceiver_ssrc(
     res.unwrap_or(0)
 }
 
+/// Updates the desired direction of `transceiver_id`.
+///
+/// # Safety
+/// `pc` must be a valid pointer from [`rtci_cr_pc_create`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rtci_cr_pc_set_transceiver_direction(
+    pc: *mut RtciCrPeerConnection,
+    transceiver_id: u32,
+    direction: RtciCrTransceiverDirection,
+) -> RtciCrStatus {
+    clear_last_error();
+    run_status(|| {
+        if pc.is_null() {
+            set_last_error("null pointer for `pc`");
+            return RtciCrStatus::ErrNull;
+        }
+        // SAFETY: Caller guarantees `pc` is valid.
+        let pc_ref = unsafe { &*pc };
+        let mapped = match direction {
+            RtciCrTransceiverDirection::SendRecv => RTCRtpTransceiverDirection::Sendrecv,
+            RtciCrTransceiverDirection::SendOnly => RTCRtpTransceiverDirection::Sendonly,
+            RtciCrTransceiverDirection::RecvOnly => RTCRtpTransceiverDirection::Recvonly,
+            RtciCrTransceiverDirection::Inactive => RTCRtpTransceiverDirection::Inactive,
+        };
+        let res = call_on_peer(&pc_ref.handle, move |d| {
+            let Some(mut tx) = d.pc_mut().rtp_transceiver(transceiver_id as usize) else {
+                return Err(RtciCrStatus::ErrNotFound);
+            };
+            tx.set_direction(mapped).map_err(|e| {
+                set_last_error(format!("set_direction failed: {e}"));
+                RtciCrStatus::ErrProtocol
+            })
+        });
+        match res {
+            Ok(Ok(())) => RtciCrStatus::Ok,
+            Ok(Err(st)) => st,
+            Err(st) => st,
+        }
+    })
+}
+
+/// Returns the congestion controller's current target bitrate (bits/sec) for `transceiver_id`
+/// (summed across its encodings, or `0` if unavailable / not yet estimated).
+///
+/// # Safety
+/// `pc` must be a valid pointer from [`rtci_cr_pc_create`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rtci_cr_pc_target_bitrate(
+    pc: *mut RtciCrPeerConnection,
+    transceiver_id: u32,
+) -> u64 {
+    clear_last_error();
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        if pc.is_null() {
+            return 0u64;
+        }
+        // SAFETY: Caller guarantees `pc` is valid.
+        let pc_ref = unsafe { &*pc };
+        call_on_peer(&pc_ref.handle, move |d| {
+            let Some(sender_id) = d
+                .pc_mut()
+                .rtp_transceiver(transceiver_id as usize)
+                .and_then(|t| t.sender())
+            else {
+                return 0u64;
+            };
+            let Some(sender) = d.pc_mut().rtp_sender(sender_id) else {
+                return 0u64;
+            };
+            let total: f64 = sender
+                .target_bitrates()
+                .into_iter()
+                .filter(|(_, bps)| bps.is_finite() && *bps > 0.0)
+                .map(|(_, bps)| bps)
+                .sum();
+            total.round() as u64
+        })
+        .unwrap_or(0)
+    }));
+    res.unwrap_or(0)
+}
+
+/// Sends an RTCP Picture Loss Indication (PLI, RFC 4585) requesting an immediate video keyframe
+/// for `media_ssrc`.
+///
+/// # Safety
+/// `pc` must be a valid pointer from [`rtci_cr_pc_create`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rtci_cr_pc_send_pli(
+    pc: *mut RtciCrPeerConnection,
+    media_ssrc: u32,
+) -> RtciCrStatus {
+    clear_last_error();
+    run_status(|| {
+        if pc.is_null() {
+            set_last_error("null pointer for `pc`");
+            return RtciCrStatus::ErrNull;
+        }
+        // SAFETY: Caller guarantees `pc` is valid.
+        let pc_ref = unsafe { &*pc };
+        let res = call_on_peer(&pc_ref.handle, move |d| {
+            let now = d.runtime().now();
+            let receiver_ids: Vec<_> = d.pc_mut().get_receivers().collect();
+            let mut chosen = None;
+            let mut first_video = None;
+            for rid in receiver_ids {
+                if let Some(rx) = d.pc_mut().rtp_receiver(rid) {
+                    if media_ssrc != 0 && rx.track().ssrcs().any(|s| s == media_ssrc) {
+                        chosen = Some(rid);
+                        break;
+                    }
+                    if first_video.is_none() && rx.track().kind() == RtpCodecKind::Video {
+                        first_video = Some(rid);
+                    }
+                }
+            }
+            let target = chosen
+                .or(first_video)
+                .or_else(|| d.pc_mut().get_receivers().next());
+            let Some(rid) = target else {
+                return Err(RtciCrStatus::ErrNotFound);
+            };
+            let Some(mut receiver) = d.pc_mut().rtp_receiver(rid) else {
+                return Err(RtciCrStatus::ErrNotFound);
+            };
+            let pli = PictureLossIndication {
+                sender_ssrc: 0,
+                media_ssrc,
+            };
+            receiver.write_rtcp(now, vec![Box::new(pli)]).map_err(|e| {
+                set_last_error(format!("write_rtcp(PLI) failed: {e}"));
+                RtciCrStatus::ErrProtocol
+            })
+        });
+        match res {
+            Ok(Ok(())) => {
+                RTCP_PLIS_SENT.fetch_add(1, Ordering::Relaxed);
+                RtciCrStatus::Ok
+            }
+            Ok(Err(st)) => st,
+            Err(st) => st,
+        }
+    })
+}
+
+/// Sends an RTCP Receiver Estimated Maximum Bitrate (REMB) feedback packet for `media_ssrc`.
+///
+/// # Safety
+/// `pc` must be a valid pointer from [`rtci_cr_pc_create`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rtci_cr_pc_send_remb(
+    pc: *mut RtciCrPeerConnection,
+    media_ssrc: u32,
+    bitrate_bps: u64,
+) -> RtciCrStatus {
+    clear_last_error();
+    run_status(|| {
+        if pc.is_null() {
+            set_last_error("null pointer for `pc`");
+            return RtciCrStatus::ErrNull;
+        }
+        // SAFETY: Caller guarantees `pc` is valid.
+        let pc_ref = unsafe { &*pc };
+        let res = call_on_peer(&pc_ref.handle, move |d| {
+            let now = d.runtime().now();
+            let receiver_ids: Vec<_> = d.pc_mut().get_receivers().collect();
+            let mut chosen = None;
+            let mut first_video = None;
+            for rid in receiver_ids {
+                if let Some(rx) = d.pc_mut().rtp_receiver(rid) {
+                    if media_ssrc != 0 && rx.track().ssrcs().any(|s| s == media_ssrc) {
+                        chosen = Some(rid);
+                        break;
+                    }
+                    if first_video.is_none() && rx.track().kind() == RtpCodecKind::Video {
+                        first_video = Some(rid);
+                    }
+                }
+            }
+            let target = chosen
+                .or(first_video)
+                .or_else(|| d.pc_mut().get_receivers().next());
+            let Some(rid) = target else {
+                return Err(RtciCrStatus::ErrNotFound);
+            };
+            let Some(mut receiver) = d.pc_mut().rtp_receiver(rid) else {
+                return Err(RtciCrStatus::ErrNotFound);
+            };
+            let remb = ReceiverEstimatedMaximumBitrate {
+                sender_ssrc: 0,
+                bitrate: bitrate_bps as f32,
+                ssrcs: if media_ssrc != 0 {
+                    vec![media_ssrc]
+                } else {
+                    Vec::new()
+                },
+            };
+            receiver.write_rtcp(now, vec![Box::new(remb)]).map_err(|e| {
+                set_last_error(format!("write_rtcp(REMB) failed: {e}"));
+                RtciCrStatus::ErrProtocol
+            })
+        });
+        match res {
+            Ok(Ok(())) => RtciCrStatus::Ok,
+            Ok(Err(st)) => st,
+            Err(st) => st,
+        }
+    })
+}
+
 /// Writes a marshaled RTP packet to the sender of `transceiver_id`.
 ///
 /// If `packet.header.ssrc == 0`, automatically populates the sender's primary SSRC.
@@ -2382,6 +2703,9 @@ pub extern "C" fn rtci_cr_engine_metrics_json() -> *mut c_char {
                 "peerConnectionsActive": PCS_ACTIVE.load(Ordering::Relaxed),
                 "dataChannelsCreated": DCS_CREATED.load(Ordering::Relaxed),
                 "rtpPacketsWritten": RTP_PACKETS_WRITTEN.load(Ordering::Relaxed),
+                "rtcpPlisSent": RTCP_PLIS_SENT.load(Ordering::Relaxed),
+                "rtcpKeyframesRequested": RTCP_KEYFRAMES_REQUESTED.load(Ordering::Relaxed),
+                "rtcpRembsReceived": RTCP_REMBS_RECEIVED.load(Ordering::Relaxed),
                 "dataChannelBytesSent": DC_BYTES_SENT.load(Ordering::Relaxed),
                 "dataChannelBytesReceived": DC_BYTES_RECEIVED.load(Ordering::Relaxed)
             }

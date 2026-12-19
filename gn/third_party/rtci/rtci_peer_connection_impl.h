@@ -48,6 +48,9 @@ struct RtciPeerConnectionDeps {
   webrtc::scoped_refptr<webrtc::AudioEncoderFactory> audio_encoder_factory;
   webrtc::scoped_refptr<webrtc::AudioDecoderFactory> audio_decoder_factory;
   std::unique_ptr<webrtc::PeerConnectionTracerInterface> tracer;
+  // WebRTC IP handling privacy policy propagated from Chrome prefs / Settings.
+  bool disable_non_proxied_udp = false;
+  bool default_public_interface_only = false;
 };
 
 // Creates a lightweight `webrtc::PeerConnectionFactoryInterface` that replaces

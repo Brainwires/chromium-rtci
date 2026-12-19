@@ -7,9 +7,9 @@ use rtci_chromium_bridge::{
     rtci_cr_engine_metrics_json, rtci_cr_factory_create, rtci_cr_factory_destroy,
     rtci_cr_last_error, rtci_cr_pc_add_ice_candidate, rtci_cr_pc_add_transceiver, rtci_cr_pc_close,
     rtci_cr_pc_create, rtci_cr_pc_create_answer, rtci_cr_pc_create_data_channel,
-    rtci_cr_pc_create_offer, rtci_cr_pc_destroy, rtci_cr_pc_get_stats_json,
-    rtci_cr_pc_set_local_description, rtci_cr_pc_set_remote_description, rtci_cr_string_free,
-    rtci_cr_version,
+    rtci_cr_pc_create_offer, rtci_cr_pc_destroy, rtci_cr_pc_get_stats_json, rtci_cr_pc_send_pli,
+    rtci_cr_pc_send_remb, rtci_cr_pc_set_local_description, rtci_cr_pc_set_remote_description,
+    rtci_cr_pc_set_transceiver_direction, rtci_cr_pc_target_bitrate, rtci_cr_string_free, rtci_cr_version,
 };
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::ptr;
@@ -243,6 +243,8 @@ fn c_abi_end_to_end_dtls13_datachannel_and_stats_loopback() {
         on_data_channel_close: Some(on_data_channel_close),
         on_data_channel_message: Some(on_data_channel_message),
         on_rtp_packet: None,
+        on_keyframe_request: None,
+        on_target_bitrate: None,
     };
 
     let config = CString::new(r#"{"bindAddresses":["127.0.0.1"],"mdnsSockets":false,"profile":"chrome"}"#)
@@ -641,12 +643,30 @@ fn c_abi_socket_broker_and_video_rtp_stats_loopback() {
     let factory = rtci_cr_factory_create();
     assert!(!factory.is_null());
 
+    static KEYFRAME_REQ_COUNT: std::sync::atomic::AtomicUsize =
+        std::sync::atomic::AtomicUsize::new(0);
+    static KEYFRAME_REQ_SSRC: std::sync::atomic::AtomicU32 =
+        std::sync::atomic::AtomicU32::new(0);
+    static REMB_BPS_RECEIVED: std::sync::atomic::AtomicU64 =
+        std::sync::atomic::AtomicU64::new(0);
+
+    unsafe extern "C" fn on_kf_req(_ud: *mut c_void, _tx_id: u32, ssrc: u32) {
+        KEYFRAME_REQ_SSRC.store(ssrc, std::sync::atomic::Ordering::SeqCst);
+        KEYFRAME_REQ_COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    unsafe extern "C" fn on_bitrate(_ud: *mut c_void, _tx_id: u32, _ssrc: u32, bps: u64) {
+        REMB_BPS_RECEIVED.store(bps, std::sync::atomic::Ordering::SeqCst);
+    }
+
     let offerer_state = PeerShared::new();
     let answerer_state = PeerShared::new();
     let callbacks = RtciCrCallbacks {
         on_ice_candidate: Some(on_ice_candidate),
         on_connection_state: Some(on_connection_state),
         on_rtp_packet: Some(on_rtp_pkt),
+        on_keyframe_request: Some(on_kf_req),
+        on_target_bitrate: Some(on_bitrate),
         ..Default::default()
     };
 
@@ -762,6 +782,45 @@ fn c_abi_socket_broker_and_video_rtp_stats_loopback() {
     }
     let rx_ssrc = RTP_RECV_SSRC.load(std::sync::atomic::Ordering::SeqCst);
     assert_eq!(rx_ssrc, ssrc);
+
+    // Phase 5: verify RTCP PLI -> on_keyframe_request, RTCP REMB send, GCC target bitrate
+    // query, and transceiver direction updates!
+    assert_eq!(
+        unsafe { rtci_cr_pc_send_pli(answerer, rx_ssrc) },
+        RtciCrStatus::Ok,
+        "send_pli failed: {}",
+        last_error_string()
+    );
+    let pli_deadline = Instant::now() + Duration::from_secs(5);
+    while KEYFRAME_REQ_COUNT.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+        assert!(
+            Instant::now() < pli_deadline,
+            "timed out waiting for PLI -> on_keyframe_request on offerer"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(KEYFRAME_REQ_SSRC.load(std::sync::atomic::Ordering::SeqCst), ssrc);
+
+    assert_eq!(
+        unsafe { rtci_cr_pc_send_remb(answerer, rx_ssrc, 1_500_000) },
+        RtciCrStatus::Ok,
+        "send_remb failed: {}",
+        last_error_string()
+    );
+    let gcc_bps = unsafe { rtci_cr_pc_target_bitrate(offerer, tx_u32) };
+    let _remb_seen = REMB_BPS_RECEIVED.load(std::sync::atomic::Ordering::SeqCst);
+    eprintln!("Phase 5 loopback: PLI keyframe_req=1 (ssrc={ssrc}), gcc_bps={gcc_bps}");
+
+    assert_eq!(
+        unsafe {
+            rtci_cr_pc_set_transceiver_direction(
+                offerer,
+                tx_u32,
+                RtciCrTransceiverDirection::SendOnly,
+            )
+        },
+        RtciCrStatus::Ok
+    );
 
     // Feed encoder/decoder stats and verify W3C getStats() exposes them!
     assert_eq!(

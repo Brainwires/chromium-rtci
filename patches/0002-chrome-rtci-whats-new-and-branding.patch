@@ -11,6 +11,23 @@ index 6fada0a2b1..aeb099dc0f 100644
  	<key>GPUEjectPolicy</key>
  	<string>wait</string>
  	<key>NSAppTransportSecurity</key>
+diff --git a/chrome/app/chromium_strings.grd b/chrome/app/chromium_strings.grd
+index 0001addcdb..09ce3312d3 100644
+--- a/chrome/app/chromium_strings.grd
++++ b/chrome/app/chromium_strings.grd
+@@ -294,10 +294,10 @@ If you update this file, be sure also to update google_chrome_strings.grd. -->
+         </then>
+         <else>
+           <message name="IDS_PRODUCT_NAME" desc="The Chrome application name" translateable="false">
+-            Chromium
++            Chromium RTCI
+           </message>
+           <message name="IDS_SHORT_PRODUCT_NAME" desc="The Chrome application short name." translateable="false">
+-            Chromium
++            Chromium RTCI
+           </message>
+         </else>
+       </if>
 diff --git a/chrome/app/theme/chromium/BRANDING b/chrome/app/theme/chromium/BRANDING
 index f8363d5b29..6b55b9b892 100644
 --- a/chrome/app/theme/chromium/BRANDING
@@ -98,6 +115,18 @@ index 31cb949b87..ff33bb56c3 100644
 +ARC_TO, 2.97f, 2.97f, 0, 1, 0, 7.29f, 8.26f,
 +ARC_TO, 0.77f, 0.77f, 0, 0, 1, 5.96f, 7.51f,
  CLOSE
+diff --git a/chrome/browser/extensions/api/settings_private/prefs_util.cc b/chrome/browser/extensions/api/settings_private/prefs_util.cc
+index 88cfd84184..0ee90bba87 100644
+--- a/chrome/browser/extensions/api/settings_private/prefs_util.cc
++++ b/chrome/browser/extensions/api/settings_private/prefs_util.cc
+@@ -309,6 +309,7 @@ const PrefsUtil::TypedPrefMap& PrefsUtil::GetAllowlistedKeys() {
+        settings_api::PrefType::kBoolean},
+       {::prefs::kEverythingMenuPinnedToTabstrip,
+        settings_api::PrefType::kBoolean},
++      {::prefs::kWebRTCIPHandlingPolicy, settings_api::PrefType::kString},
+       {tab_groups::prefs::kAutoPinNewTabGroups,
+        settings_api::PrefType::kBoolean},
+ 
 diff --git a/chrome/browser/resources/settings/icons.html.ts b/chrome/browser/resources/settings/icons.html.ts
 index f4e0dddacd..c78628deed 100644
 --- a/chrome/browser/resources/settings/icons.html.ts
@@ -120,6 +149,136 @@ index f4e0dddacd..c78628deed 100644
        <g id="credit-card"><path d="M16.4,4 L3.6,4 C2.716,4 2.008,4.7271875 2.008,5.625 L2,15.375 C2,16.2728125 2.716,17 3.6,17 L16.4,17 C17.284,17 18,16.2728125 18,15.375 L18,5.625 C18,4.7271875 17.284,4 16.4,4 Z M16.5,15 L3.5,15 L3.5,10 L16.5,10 L16.5,15 Z M16.5,7 L3.5,7 L3.5,5.5 L16.5,5.5 L16.5,7 Z"></path></g>
        <g id="dashboard"><path d="M3 10.5V4.5C3 4.08333 3.14583 3.72917 3.4375 3.4375C3.74306 3.14583 4.09722 3 4.5 3H9.25V10.5H3ZM10.75 3H15.5C15.9167 3 16.2708 3.14583 16.5625 3.4375C16.8542 3.72917 17 4.08333 17 4.5V8H10.75V3ZM10.75 17V9.5H17V15.5C17 15.9028 16.8542 16.2569 16.5625 16.5625C16.2708 16.8542 15.9167 17 15.5 17H10.75ZM3 12H9.25V17H4.5C4.09722 17 3.74306 16.8542 3.4375 16.5625C3.14583 16.2569 3 15.9028 3 15.5V12ZM4.5 9H7.75V4.5H4.5V9ZM12.25 6.5H15.5V4.5H12.25V6.5ZM12.25 11V15.5H15.5V11H12.25ZM4.5 13.5V15.5H7.75V13.5H4.5Z"></path></g>
        <g id="bar-chart"><path d="M0 0h20v20H0z" fill="none" fill-rule="evenodd"></path><path d="M6.5 7v9H4V7h2.5zm5-3v12H9V4h2.5zm5 7v5H14v-5h2.5z"></path></g>
+diff --git a/chrome/browser/resources/settings/privacy_page/privacy_page.html.ts b/chrome/browser/resources/settings/privacy_page/privacy_page.html.ts
+index 87fca507f2..3851974ed9 100644
+--- a/chrome/browser/resources/settings/privacy_page/privacy_page.html.ts
++++ b/chrome/browser/resources/settings/privacy_page/privacy_page.html.ts
+@@ -54,6 +54,42 @@ export function getHtml(this: SettingsPrivacyPageElement) {
+       @click="${this.onSiteSettingsLinkRowClick_}"
+       role-description="$i18n{subpageArrowRoleDescription}">
+   </cr-link-row>
++  <div id="webrtcIpHandlingPolicyRow" class="cr-row">
++    <cr-icon icon="${routes.SECURITY.getIcon()}" aria-hidden="true"
++        style="margin-inline-end: 20px;">
++    </cr-icon>
++    <div class="flex cr-padded-text">
++      <div>WebRTC IP handling policy</div>
++      <div class="secondary">
++        Pure-Rust rtci engine · DTLS 1.3 + post-quantum X25519MLKEM768
++      </div>
++    </div>
++    <select id="webrtcIpHandlingPolicySelect" class="md-select"
++        aria-label="WebRTC IP handling policy"
++        .value="${this.getWebrtcIpHandlingPolicy_()}"
++        ?disabled="${this.isWebrtcIpHandlingPolicyEnforced_()}"
++        @change="${this.onWebrtcIpHandlingPolicyChange_}">
++      <option value="default"
++          ?selected="${this.getWebrtcIpHandlingPolicy_() === 'default'}">
++        Default
++      </option>
++      <option value="default_public_and_private_interfaces"
++          ?selected="${this.getWebrtcIpHandlingPolicy_() ===
++              'default_public_and_private_interfaces'}">
++        Default public and private interfaces
++      </option>
++      <option value="default_public_interface_only"
++          ?selected="${this.getWebrtcIpHandlingPolicy_() ===
++              'default_public_interface_only'}">
++        Default public interface only
++      </option>
++      <option value="disable_non_proxied_udp"
++          ?selected="${this.getWebrtcIpHandlingPolicy_() ===
++              'disable_non_proxied_udp'}">
++        Disable non-proxied UDP (relay only)
++      </option>
++    </select>
++  </div>
+   <cr-toast id="deleteBrowsingDataToast" duration="5000">
+     <div>${this.dbdDeletionConfirmationToastLabel_}</div>
+   </cr-toast>
+diff --git a/chrome/browser/resources/settings/privacy_page/privacy_page.ts b/chrome/browser/resources/settings/privacy_page/privacy_page.ts
+index 7d10a1e92d..30271b5db3 100644
+--- a/chrome/browser/resources/settings/privacy_page/privacy_page.ts
++++ b/chrome/browser/resources/settings/privacy_page/privacy_page.ts
+@@ -8,6 +8,7 @@
+  * security settings.
+  */
+ import 'chrome://resources/cr_elements/icons.html.js';
++import 'chrome://resources/cr_elements/cr_icon/cr_icon.js';
+ import 'chrome://resources/cr_elements/cr_link_row/cr_link_row.js';
+ import 'chrome://resources/cr_elements/cr_toast/cr_toast.js';
+ import '../icons.html.js';
+@@ -15,12 +16,14 @@ import '../privacy_icons.html.js';
+ import '../settings_page/settings_section.js';
+ import './privacy_guide/privacy_guide_dialog.js';
+ 
++import {PrefService} from '/shared/settings/prefs2/pref_service.js';
+ import {PrefServiceObserverMixinLit} from '/shared/settings/prefs2/pref_service_observer_mixin_lit.js';
+ import {getCss as getCrHiddenStyleCss} from 'chrome://resources/cr_elements/cr_hidden_style_lit.css.js';
+ import type {CrLinkRowElement} from 'chrome://resources/cr_elements/cr_link_row/cr_link_row.js';
+ import {getCss as getCrSharedStyleCss} from 'chrome://resources/cr_elements/cr_shared_style_lit.css.js';
+ import type {CrToastElement} from 'chrome://resources/cr_elements/cr_toast/cr_toast.js';
+ import {I18nMixinLit} from 'chrome://resources/cr_elements/i18n_mixin_lit.js';
++import {getCss as getMdSelectLitCss} from 'chrome://resources/cr_elements/md_select_lit.css.js';
+ import {assert, assertNotReached, assertNotReachedCase} from 'chrome://resources/js/assert.js';
+ import {focusWithoutInk} from 'chrome://resources/js/focus_without_ink.js';
+ import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
+@@ -62,6 +65,7 @@ export class SettingsPrivacyPageElement extends SettingsPrivacyPageElementBase {
+       getCrSharedStyleCss(),
+       getCrHiddenStyleCss(),
+       getSettingsSharedCss(),
++      getMdSelectLitCss(),
+     ];
+   }
+ 
+@@ -79,6 +83,7 @@ export class SettingsPrivacyPageElement extends SettingsPrivacyPageElementBase {
+       dbdDeletionConfirmationToastLabel_: {type: String},
+ 
+       cookieControlsModePref_: {type: Object},
++      webrtcIpHandlingPolicyPref_: {type: Object},
+     };
+   }
+ 
+@@ -89,6 +94,8 @@ export class SettingsPrivacyPageElement extends SettingsPrivacyPageElementBase {
+       loadTimeData.getBoolean('showUniversalOptOutSettings');
+   private accessor cookieControlsModePref_:
+       chrome.settingsPrivate.PrefObject<CookieControlsMode>|undefined;
++  private accessor webrtcIpHandlingPolicyPref_:
++      chrome.settingsPrivate.PrefObject<string>|undefined;
+ 
+   private shouldShowDbdDeletionConfirmationToast_: boolean = false;
+   private metricsBrowserProxy_: MetricsBrowserProxy =
+@@ -98,6 +105,8 @@ export class SettingsPrivacyPageElement extends SettingsPrivacyPageElementBase {
+     super.connectedCallback();
+ 
+     this.mirrorPref('profile.cookie_controls_mode', 'cookieControlsModePref_');
++    this.mirrorPref(
++        'webrtc.ip_handling_policy', 'webrtcIpHandlingPolicyPref_');
+   }
+ 
+   override currentRouteChanged(newRoute: Route, oldRoute?: Route) {
+@@ -202,6 +211,21 @@ export class SettingsPrivacyPageElement extends SettingsPrivacyPageElementBase {
+     }
+   }
+ 
++  protected getWebrtcIpHandlingPolicy_(): string {
++    return this.webrtcIpHandlingPolicyPref_?.value || 'default';
++  }
++
++  protected isWebrtcIpHandlingPolicyEnforced_(): boolean {
++    return this.webrtcIpHandlingPolicyPref_?.enforcement ===
++        chrome.settingsPrivate.Enforcement.ENFORCED;
++  }
++
++  protected onWebrtcIpHandlingPolicyChange_(e: Event) {
++    const select = e.target as HTMLSelectElement;
++    PrefService.getInstance().setPrefValue(
++        'webrtc.ip_handling_policy', select.value);
++  }
++
+   protected onBrowsingDataDeleted_(
+       e: CustomEvent<{deletionConfirmationText: string}>) {
+     this.dbdDeletionConfirmationToastLabel_ = e.detail.deletionConfirmationText;
 diff --git a/chrome/browser/resources/webui_browser/icons.html.ts b/chrome/browser/resources/webui_browser/icons.html.ts
 index 06dfcf11fc..9e8948078d 100644
 --- a/chrome/browser/resources/webui_browser/icons.html.ts
@@ -156,6 +315,32 @@ index 4d611bbdd2..db33ecbabf 100644
          StartupTabs new_features_tabs;
          new_features_tabs = provider.GetNewFeaturesTabs(whats_new_enabled);
          AppendTabs(new_features_tabs, &tabs);
+diff --git a/chrome/browser/ui/webui/help/version_updater_mac.mm b/chrome/browser/ui/webui/help/version_updater_mac.mm
+index 57648956fa..f8e59641ef 100644
+--- a/chrome/browser/ui/webui/help/version_updater_mac.mm
++++ b/chrome/browser/ui/webui/help/version_updater_mac.mm
+@@ -120,13 +120,15 @@ class VersionUpdaterMac : public VersionUpdater {
+   // VersionUpdater implementation.
+   void CheckForUpdate(StatusCallback status_callback,
+                       PromoteCallback promote_callback) override {
+-    updater::EnsureUpdater(
+-        base::TaskPriority::USER_VISIBLE,
+-        base::BindOnce(promote_callback, PromotionState::PROMOTE_ENABLED),
+-        base::BindOnce(&updater::CheckForUpdate,
+-                       base::BindRepeating(&UpdateStatus, status_callback)));
++    // Chromium RTCI ships as a standalone build without Google Keystone/Omaha.
++    // Report up-to-date instead of failing with Keystone "error code 0".
++    (void)&GetDownloadProgress;
++    (void)&UpdateStatus;
++    promote_callback.Run(PromotionState::PROMOTE_HIDDEN);
++    status_callback.Run(Status::UPDATED, 0, false, false, std::string(), 0,
++                        std::u16string());
+   }
+-  void PromoteUpdater() override { updater::SetUpSystemUpdater(); }
++  void PromoteUpdater() override {}
+ };
+ 
+ }  // namespace
 diff --git a/chrome/browser/ui/webui/whats_new/BUILD.gn b/chrome/browser/ui/webui/whats_new/BUILD.gn
 index be404f31fc..bf9c93775e 100644
 --- a/chrome/browser/ui/webui/whats_new/BUILD.gn

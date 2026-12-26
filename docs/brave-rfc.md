@@ -1,14 +1,14 @@
 # RFC: Experimental Pure-Rust WebRTC Engine (`rtci`) Behind an Opt-In GN Flag in `brave-core`
 
 > **Status:** Draft for review — intended for `brave/brave-browser` GitHub Discussions / RFC review
-> **Reference Implementation:** [`Brainwires/chromium-rtci`](https://github.com/Brainwires/chromium-rtci) (Chromium `162.0.8225.0`, signed macOS arm64 `.dmg` available in Releases)
-> **WebRTC Engine:** [`Brainwires/rtci`](https://github.com/Brainwires/rtci) (MIT / Apache-2.0, pure Rust, sans-I/O)
+> **Reference Implementation:** [`rtci-dev/chromium-rtci`](https://github.com/rtci-dev/chromium-rtci) (Chromium `162.0.8225.0`, signed macOS arm64 `.dmg` available in Releases)
+> **WebRTC Engine:** [`rtci-dev/rtci`](https://github.com/rtci-dev/rtci) (`v1.5.1`, MIT / Apache-2.0, pure Rust, sans-I/O)
 
 ---
 
 ## Summary
 
-We have built and benchmarked a working, sandboxed Chromium 162 patch overlay ([`chromium-rtci`](https://github.com/Brainwires/chromium-rtci)) that replaces Chromium's bundled C++ `libwebrtc` transport and signaling stack with [**`rtci`**](https://github.com/Brainwires/rtci) — a pure-Rust, sans-I/O WebRTC implementation with **DTLS 1.3 (RFC 9147)**, **post-quantum hybrid key exchange (`X25519MLKEM768`, RFC 10024)**, and Lean 4 formal verification of core protocol state machines.
+We have built and benchmarked a working, sandboxed Chromium 162 patch overlay ([`chromium-rtci`](https://github.com/rtci-dev/chromium-rtci)) that replaces Chromium's bundled C++ `libwebrtc` transport and signaling stack with [**`rtci`**](https://github.com/rtci-dev/rtci) — a pure-Rust, sans-I/O WebRTC implementation with **DTLS 1.3 (RFC 9147)**, **post-quantum hybrid key exchange (`X25519MLKEM768`, RFC 10024)**, and 193 Lean 4 formally verified theorems covering core protocol state machines.
 
 Because Brave already embraces Rust inside `brave-core` (e.g. `adblock-rust`, `speedreader`), prioritizes network/WebRTC privacy, and runs a high-volume WebRTC product (**Brave Talk**), we would like to gauge interest in introducing `rtci` as an **opt-in experimental GN buildflag** (`enable_rtci_webrtc = false` by default) in `brave-core` for Nightly evaluation and Brave Talk interop testing.
 
@@ -87,6 +87,6 @@ We are **not** proposing replacing `libwebrtc` by default today. Specifically, b
 If the Brave team is open to exploring this:
 1. We can open a small, cleanly isolated **opt-in PR** to `brave-core` behind `enable_rtci_webrtc = false` (zero impact on default builds).
 2. Run a focused interop & WPT benchmark pass against **Brave Talk** and share the results publicly.
-3. Anyone who wants to test the standalone Chromium 162 build immediately on Apple Silicon macOS can try the signed `.dmg` in [`Brainwires/chromium-rtci` Releases](https://github.com/Brainwires/chromium-rtci/releases) (installs side-by-side with its own isolated profile and includes an interactive `chrome://whats-new/` live WebRTC test).
+3. Anyone who wants to test the standalone Chromium 162 build immediately on Apple Silicon macOS can try the signed `.dmg` in [`rtci-dev/chromium-rtci` Releases](https://github.com/rtci-dev/chromium-rtci/releases) (installs side-by-side with its own isolated profile and includes an interactive `chrome://whats-new/` live WebRTC test).
 
 Feedback, pushback, and pointers to Brave's preferred Rust/GN integration patterns are very welcome!

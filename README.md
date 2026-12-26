@@ -2,7 +2,7 @@
 
 A **Brave-style Chromium patch-overlay**, Rust `staticlib` C11/C++20 bridge (`rtci-chromium-bridge`), and runnable apples-to-apples **`chromium-rtci` vs stock Chromium** WebRTC benchmark suite.
 
-`chromium-rtci` replaces Chromium's bundled C++ `libwebrtc` transport & signaling stack behind `#if BUILDFLAG(USE_RTCI_WEBRTC)` with [**`rtci`**](https://github.com/Brainwires/rtci) — a pure Rust, memory-safe, sans-I/O WebRTC engine featuring **DTLS 1.3 (RFC 9147)**, **post-quantum hybrid key exchange (`X25519MLKEM768` / `SecP384r1MLKEM1024`, RFC 10024)**, `aws-lc-rs` cryptography, and `BehaviourProfile::Chrome`.
+`chromium-rtci` replaces Chromium's bundled C++ `libwebrtc` transport & signaling stack behind `#if BUILDFLAG(USE_RTCI_WEBRTC)` with [**`rtci`**](https://github.com/rtci-dev/rtci) (`v1.5.1`) — a pure Rust, memory-safe, sans-I/O WebRTC engine featuring **DTLS 1.3 (RFC 9147)**, **post-quantum hybrid key exchange (`X25519MLKEM768` / `SecP384r1MLKEM1024`, RFC 10024)**, 193 formally verified Lean 4 theorems, 184 fuzz targets, core typestate hardening, `aws-lc-rs` cryptography, and `BehaviourProfile::Chrome`.
 
 ---
 
@@ -140,6 +140,6 @@ Full report: [`bench/results/native-chromium162-stock-vs-rtci.md`](bench/results
 | **Net OS RSS Growth** (0 → 50 PCs, sandboxed) | +3.34 MiB (0.067 MiB/PC) | **+2.56 MiB (0.051 MiB/PC)** | **-23.4% LESS RAM than Stock (-91.8% vs Phase 2)** |
 | **Framework Binary Size** *(`libwebrtc` stripped + Fat-LTO `N_PEXT`)* | 299.76 MiB | **306.87 MiB** | **-17.77 MiB vs Phase 2** *(+2.4% vs Stock)* |
 
-> **Phase 5 Shipped:** Live RTCP PLI/FIR keyframe recovery, GCC/TWCC/REMB target-bitrate adaptation (`encoder->SetRates`), `RTCRtpSender::setParameters()` async `maxBitrate` enforcement, `RTCRtpTransceiver::setDirection()` propagation, `rtci-ring` removal via `rtci` `master` (`952e5dd`), native **WebRTC IP handling policy** setting in `chrome://settings/privacy` (with `disable_non_proxied_udp` relay-only & `default_public_interface_only` LAN filtering), clean standalone `chrome://settings/help` status, and a draft Brave integration RFC in [`docs/brave-rfc.md`](docs/brave-rfc.md).
+> **Phase 5 + `rtci v1.5.1` Shipped:** Live RTCP PLI/FIR keyframe recovery, GCC/TWCC/REMB target-bitrate adaptation (`encoder->SetRates`), `RTCRtpSender::setParameters()` async `maxBitrate` enforcement, `RTCRtpTransceiver::setDirection()` propagation, pinned to **`rtci v1.5.1`** (193 Lean 4 theorems, 184 fuzz targets, core typestate hardening, zero duplicate `rtci-ring`), native **WebRTC IP handling policy** setting in `chrome://settings/privacy` (with `disable_non_proxied_udp` relay-only & `default_public_interface_only` LAN filtering), clean standalone `chrome://settings/help` status, and a draft Brave integration RFC in [`docs/brave-rfc.md`](docs/brave-rfc.md).
 >
 > **Next Steps:** Wire Chromium's existing BoringSSL into `rtci-crypto` (eliminating `aws-lc-sys` so `Content Shell Framework` drops *below* Stock's `299.76 MiB`), expand SFU simulcast/RTX matrix (e.g. Brave Talk / Jitsi), and track upstream Chromium Gerrit CLs (e.g., [`patches/upstream-blink-remote-audio-source-null-check.patch`](patches/upstream-blink-remote-audio-source-null-check.patch)).

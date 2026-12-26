@@ -1,6 +1,6 @@
 # Chromium Integration Seam Map (`chromium-rtci`)
 
-This document maps the exact files, classes, thread boundaries, and sandbox constraints for swapping Chromium's bundled C++ `third_party/webrtc` (`libwebrtc`) transport/signaling engine with the Rust [`rtci`](https://github.com/Brainwires/rtci) engine behind `BUILDFLAG(USE_RTCI_WEBRTC)`.
+This document maps the exact files, classes, thread boundaries, and sandbox constraints for swapping Chromium's bundled C++ `third_party/webrtc` (`libwebrtc`) transport/signaling engine with the Rust [`rtci`](https://github.com/rtci-dev/rtci) engine behind `BUILDFLAG(USE_RTCI_WEBRTC)`.
 
 ---
 

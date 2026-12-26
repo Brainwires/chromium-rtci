@@ -745,7 +745,7 @@ index 64a3b442ad..fefd2c0239 100644
 +    <div class="hero">
 +      <img src="rtci_icon.png" alt="Chromium RTCI">
 +      <div>
-+        <div class="badge">Chromium 162 &middot; Pure-Rust rtci WebRTC Engine</div>
++        <div class="badge">Chromium 162 &middot; Pure-Rust rtci v1.5.1 WebRTC Engine</div>
 +        <h1>What's New in Chromium RTCI</h1>
 +        <p class="subtitle">
 +          Chromium's C++ libwebrtc PeerConnection, ICE, DTLS, SRTP, and dcSCTP stack has been replaced
@@ -781,7 +781,7 @@ index 64a3b442ad..fefd2c0239 100644
 +    <div class="grid">
 +      <div class="card">
 +        <h2>Post-Quantum DTLS 1.3</h2>
-+        <p>Negotiates RFC 9147 DTLS 1.3 with hybrid X25519MLKEM768 (RFC 10024) powered by aws-lc-rs and formally verified Lean 4 state-machine invariants.</p>
++        <p>Negotiates RFC 9147 DTLS 1.3 with hybrid X25519MLKEM768 (RFC 10024) powered by aws-lc-rs, 193 formally verified Lean 4 theorems, 184 fuzz targets, and core typestate hardening.</p>
 +      </div>
 +      <div class="card">
 +        <h2>Full Sandboxed Media Stack</h2>
@@ -795,8 +795,8 @@ index 64a3b442ad..fefd2c0239 100644
 +
 +    <div class="links">
 +      <a href="https://www.rtci.dev/" target="_blank" rel="noopener">rtci Documentation</a>
-+      <a href="https://github.com/Brainwires/chromium-rtci" target="_blank" rel="noopener">Brainwires/chromium-rtci</a>
-+      <a href="https://github.com/Brainwires/rtci" target="_blank" rel="noopener">Brainwires/rtci</a>
++      <a href="https://github.com/rtci-dev/chromium-rtci" target="_blank" rel="noopener">rtci-dev/chromium-rtci</a>
++      <a href="https://github.com/rtci-dev/rtci" target="_blank" rel="noopener">rtci-dev/rtci</a>
 +    </div>
 +  </div>
 +  <script src="rtci_whats_new.js"></script>

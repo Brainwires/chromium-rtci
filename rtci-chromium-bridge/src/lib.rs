@@ -63,7 +63,7 @@ use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
 /// Static NUL-terminated version string returned by [`rtci_cr_version`].
-const VERSION_CSTR: &[u8] = concat!("rtci-chromium-bridge/", env!("CARGO_PKG_VERSION"), "\0").as_bytes();
+const VERSION_CSTR: &[u8] = concat!("rtci-chromium-bridge/", env!("CARGO_PKG_VERSION"), "+rtci.1.5.1\0").as_bytes();
 
 /// Monotonic ABI version for the Chromium bridge header.
 pub const RTCI_CR_ABI_VERSION: u32 = 3;
@@ -2674,6 +2674,7 @@ pub extern "C" fn rtci_cr_engine_metrics_json() -> *mut c_char {
     let res = catch_unwind(AssertUnwindSafe(|| {
         let payload = serde_json::json!({
             "engine": "rtci",
+            "engineVersion": "1.5.1",
             "bridgeVersion": env!("CARGO_PKG_VERSION"),
             "abiVersion": RTCI_CR_ABI_VERSION,
             "cryptoProvider": "aws-lc-rs",
